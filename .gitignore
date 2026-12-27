@@ -1,0 +1,23 @@
+# 默认忽略整个工作区，只发布下面两套 Skill 的运行文件和说明。
+# 抓帧、报告、测试、缓存、压缩包和本地反编译器均留在本机。
+*
+!/.gitignore
+!/README.md
+!/rdc-render-explain/
+!/shader-reconstruction/
+
+!/*/SKILL.md
+!/*/agents/
+!/*/agents/openai.yaml
+!/*/references/
+!/*/references/*.md
+!/*/scripts/
+!/*/scripts/*.py
+test_*.py
+*_test.py
+
+# 报告模板和前端源文件，不包含生成的 HTML。
+!/rdc-render-explain/assets/
+!/rdc-render-explain/assets/viewer.html
+!/rdc-render-explain/assets/flow.js
+!/rdc-render-explain/assets/graph.js

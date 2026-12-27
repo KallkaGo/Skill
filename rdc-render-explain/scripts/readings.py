@@ -1,0 +1,314 @@
+"""Export only selected programs. The installed shader-reconstruction Skill owns DXIL/DXBC decoding."""
+import json
+import os
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path, PureWindowsPath
+
+from fusion import FusionError, binding_summary, connect, read_many, unwrap
+
+
+STAGES = ("ps", "vs", "hs", "ds", "gs", "cs")
+
+
+def target(value):
+    number, separator, stage = value.partition(":")
+    if not separator or not number.isdecimal() or int(number) <= 0 or stage not in STAGES:
+        raise ValueError("Expected EID:stage, for example 53:cs")
+    return int(number), stage
+
+
+def reconstruct_script():
+    root = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+    script = root / "skills/shader-reconstruction/scripts/reconstruct.py"
+    if not script.is_file():
+        raise FileNotFoundError(f"Install shader-reconstruction or set CODEX_HOME: {script}")
+    return script
+
+
+def tool_version(path):
+    stat = path.stat()
+    return [path.suffix.lower(), str(stat.st_dev), str(stat.st_ino), stat.st_size, str(stat.st_mtime_ns)]
+
+
+def valid_program(program, stage):
+    return (stage in STAGES and program.get("stage") == stage
+            and isinstance(program.get("sid"), str) and program["sid"].strip()
+            and isinstance(program.get("profile"), str) and re.fullmatch(stage + r"_\d+_\d+", program["profile"])
+            and type(program.get("lines")) is int and program["lines"] > 0)
+
+
+async def shaders(args, path, folder):
+    programs = dict.fromkeys(target(v) for v in args.targets)
+    script = reconstruct_script()
+    ruri = args.ruri or os.environ.get("RURI_SHADER_DECOMPILER")
+    if not ruri or not Path(ruri).is_file():
+        raise ValueError("Set --ruri or RURI_SHADER_DECOMPILER to the existing Ruri executable or DLL")
+    ruri = Path(ruri).resolve()
+    versions = dict(wrapper=tool_version(script), ruri=tool_version(ruri))
+    if ruri.suffix.lower() == ".exe" and ruri.with_suffix(".dll").is_file():
+        versions["assembly"] = tool_version(ruri.with_suffix(".dll"))
+    cache = getattr(args, "cache", None)
+    bound, records = {}, {}
+    folder.mkdir()
+    if cache is not None:
+        cache.recovery.produced.append(folder)
+    async with connect(path, args.window_id, cache=cache) as query:
+        can_export = False
+        if cache is not None:
+            requests = [dict(event_id=e) for e in dict.fromkeys(e for e, _ in programs)]
+            async for request, item in read_many(query, "get_bindings", requests):
+                eid = request["event_id"]
+                bound[eid] = binding_summary(unwrap(item), eid)["shaders"]
+        for eid, stage in programs:
+            # A shader may serve many events. Share only the program, never its bindings.
+            if cache is not None:
+                sid = bound[eid].get(stage)
+                if not sid:
+                    raise FusionError(f"No bound shader for E{eid}:{stage}")
+                programs[eid, stage] = sid
+                if (stage, sid) in records:
+                    continue
+                saved = cache.get("reconstruction", dict(stage=stage, sid=sid, tools=versions))
+                if saved is not None:
+                    if (not valid_program(saved, stage) or saved["sid"] != sid
+                            or not isinstance(saved.get("hlsl"), str) or not saved["hlsl"].strip()
+                            or len(saved["hlsl"].splitlines()) != saved["lines"]):
+                        raise ValueError(f"E{eid}:{stage}: inconsistent cached reconstruction")
+                    records[stage, sid] = saved
+                    continue
+            if not can_export:
+                listing = unwrap(await query("list_backend_tools"))
+                if not any(t["name"] == "export_shader_raw_bytes" for t in listing["tools"]):
+                    raise FusionError("This Fusion GUI cannot export shader bytecode")
+                can_export = True
+            dest = folder / f"E{eid}-{stage}.bin"
+            raw = unwrap(await query("call_backend_tool", tool_name="export_shader_raw_bytes",
+                                     arguments=dict(eid=eid, stage=stage, dest=str(dest))))
+            if "result" in raw:
+                raw = unwrap(raw["result"])
+            if (raw["eid"] != eid or raw["stage"] != stage or not dest.samefile(raw["dest"])
+                    or raw["byte_count"] != dest.stat().st_size
+                    or (cache is not None and raw["shader"]["sid"] != programs[eid, stage])):
+                raise FusionError(f"Wrong shader export for E{eid}:{stage}")
+            programs[eid, stage] = raw["shader"]["sid"]
+            records[stage, raw["shader"]["sid"]] = None
+
+    def reconstruct(eid, stage, sid):
+        dest = folder / f"E{eid}-{stage}"
+        result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script), str(dest.with_suffix(".bin")),
+                                 str(dest), "--ruri", str(ruri), "--expect-stage", stage],
+                                capture_output=True, encoding="utf-8")
+        if result.returncode:
+            raise RuntimeError(f"E{eid}:{stage} reconstruction failed: {result.stderr.strip()}")
+        receipt = json.loads(result.stdout)
+        hlsl = (dest / "shader.raw.hlsl").read_bytes().decode("utf-8")
+        record = dict(stage=receipt["program"]["stage"], sid=sid, profile=receipt["program"]["profile"],
+                      hlsl=hlsl, lines=len(hlsl.splitlines()))
+        if receipt["status"] != "generated" or not hlsl.strip() or not valid_program(record, stage):
+            raise ValueError(f"E{eid}:{stage}: inconsistent reconstruction receipt")
+        return record
+
+    # Only independent local processes run concurrently. Consume results and cache in target order.
+    entries, jobs = [], {}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for (eid, stage), sid in programs.items():
+            if records[stage, sid] is None and (stage, sid) not in jobs:
+                jobs[stage, sid] = pool.submit(reconstruct, eid, stage, sid)
+        for (eid, stage), sid in programs.items():
+            source = folder / f"E{eid}-{stage}" / "shader.raw.hlsl"
+            record = records[stage, sid]
+            if record is None:
+                record = records[stage, sid] = jobs[stage, sid].result()
+                if cache is not None:
+                    cache.put("reconstruction", dict(stage=stage, sid=sid, tools=versions), record)
+            else:
+                source.parent.mkdir()
+                source.write_bytes(record["hlsl"].encode("utf-8"))
+            entries.append(dict(eid=eid, stage=stage, sid=sid, profile=record["profile"],
+                                file=source.relative_to(folder.parent).as_posix(), lines=record["lines"]))
+    return dict(shaders=entries)
+
+
+def programs_from(path, receipt):
+    """Load local reference text only; neither paths nor receipt-supplied text enter the report."""
+    base = path.resolve().parent
+    programs, files = {}, {}
+    for item in receipt["shaders"]:
+        eid, stage = item.get("eid"), item.get("stage")
+        if type(eid) is not int or eid <= 0 or not valid_program(item, stage):
+            raise ValueError("Expected EID, stage, shader ID, matching profile and line count")
+        if (eid, stage) in programs:
+            raise ValueError(f"E{eid}:{stage}: duplicate shader receipt")
+        program = {key: item[key] for key in ("sid", "profile", "lines")}
+        programs[eid, stage] = program
+        name = item.get("file")
+        if name in ("", None):
+            continue
+        if (not isinstance(name, str) or ":" in name or "\0" in name or PureWindowsPath(name).anchor
+                or ".." in PureWindowsPath(name).parts or Path(name).suffix.lower() != ".hlsl"):
+            raise ValueError(f"E{eid}:{stage}: expected a relative HLSL file inside the receipt directory")
+        try:
+            source = (base / name).resolve()
+            if not source.is_relative_to(base) or source.suffix.lower() != ".hlsl":
+                raise ValueError(f"E{eid}:{stage}: HLSL outside the receipt directory")
+            if source not in files:
+                files[source] = (stage, item["sid"], source.read_text(encoding="utf-8-sig").splitlines())
+        except FileNotFoundError:
+            continue  # A legacy reading can still cite unreviewed line numbers.
+        except (OSError, RuntimeError, UnicodeError):
+            raise ValueError(f"E{eid}:{stage}: cannot read local UTF-8 HLSL") from None
+        source_stage, source_sid, lines = files[source]
+        if (source_stage, source_sid) != (stage, item["sid"]) or len(lines) != item["lines"]:
+            raise ValueError(f"E{eid}:{stage}: HLSL conflicts with shader receipt")
+        program["_source"] = lines
+    return programs
+
+
+def shader_digest(programs):
+    """Line locators, not a data-flow analysis. Keep a bounded sample of each kind of evidence."""
+    groups = {}
+    for (eid, stage), program in programs.items():
+        groups.setdefault((stage, program["sid"]), []).append(eid)
+    digest = []
+    for (stage, sid), eids in groups.items():
+        program = next((programs[e, stage] for e in eids if programs[e, stage].get("_source")),
+                       programs[eids[0], stage])
+        events = ",".join(f"E{e}" for e in eids)
+        digest.append(f"## {events} {stage} {sid} {program['profile']} L1–{program['lines']}")
+        source = program.get("_source")
+        if not source:
+            digest.append("缺少本地 HLSL")
+            continue
+        selected = set()
+        for pattern, limit in (
+            (r"\bregister\s*\(\s*[tu]\d+|:\s*SV_(?:Target|Depth|Position)", 12),
+            (r"\.\s*(?:Sample|Gather|Load)\w*\s*\(", 10),
+            (r"\b(?:discard|clip|if|switch)\b", 4),
+            (r"\b(?:mad|dot|lerp|pow|clamp|saturate|normalize|rsqrt)\s*\(", 6),
+            (r"^(?:SV_\w+|gl_\w+|TEXCOORD\w*)(?:\.\w+)?\s*=(?!\s*stage_input\.)"
+             r"|\.\s*Store\w*\(|\]\s*=(?!=)|^return\b", 16),
+        ):
+            match = re.compile(pattern, re.I).search
+            hits = [i for i, line in enumerate(source) if match(line.strip())]
+            selected.update(hits[:limit // 2] + hits[-limit // 2:])
+        if not selected:
+            selected.update(range(max(0, len(source) - 8), len(source)))
+        previous = -1
+        for i in sorted(selected):
+            line = source[i].strip()
+            prefix = "… " if i > previous + 1 else ""
+            digest.append(f"{prefix}L{i+1} {line if len(line) <= 200 else line[:200] + '…'}")
+            previous = i
+        if previous < len(source) - 1:
+            digest.append("…")
+    return "\n".join(digest)
+
+
+def interval(span, size):
+    return (isinstance(span, list) and len(span) == 2 and all(type(n) is int for n in span)
+            and 1 <= span[0] <= span[1] <= size)
+
+
+def quote(program, first, last, match):
+    """Build a recipe citation from a reviewed source range, not a paraphrase."""
+    source = program.get("_source")
+    if not source or not interval([first, last], len(source)):
+        raise ValueError(f"Missing local HLSL or invalid range L{first}–{last}")
+    text = "\n".join(source[first-1:last]) + "\n"
+    if not isinstance(match, str) or not match.strip() or match not in text:
+        raise ValueError(f"Expected HLSL expression missing at L{first}–{last}")
+    return [first, last, text]
+
+
+def expand_steps(eid, code, programs):
+    """Expand study-only shorthand into a normal, independently checkable recipe."""
+    stage = code.get("stage")
+    program = programs.get((eid, stage)) if isinstance(stage, str) else None
+    if not program or code.get("sid", program["sid"]) != program["sid"]:
+        raise ValueError(f"E{eid}: shader stage or SID does not match this event")
+    parts = code.get("parts")
+    if not isinstance(parts, list) or not parts or "reading" in code or "steps" in code:
+        raise ValueError(f"E{eid}: supply non-empty parts instead of reading and steps")
+    lines, steps = [], []
+    for part in parts:
+        if (not isinstance(part, list) or len(part) < 3 or not isinstance(part[0], list)
+                or not all(isinstance(s, str) for s in part[0])
+                or not all(isinstance(ref, list) and len(ref) == 3 for ref in part[2:])):
+            raise ValueError(f"E{eid}: expected [lines, fact, [first, last, expression], ...]")
+        start = len(lines) + 1
+        lines.extend(part[0])
+        steps.append(dict(span=[start, len(lines)], fact=part[1],
+                          refs=[quote(program, *ref) for ref in part[2:]]))
+    result = dict(code, sid=program["sid"], reading=lines, steps=steps)
+    del result["parts"]
+    result.setdefault("focus", next((i for i in range(len(lines), 0, -1) if lines[i-1].strip()), 0))
+    reading(eid, result, programs)
+    return result
+
+
+def explanation(eid, code, lines, source):
+    if source is None:
+        raise ValueError(f"E{eid}: computation steps require the local HLSL file")
+    if not isinstance(code["steps"], list) or not code["steps"]:
+        raise ValueError(f"E{eid}: expected non-empty computation steps")
+    covered, steps, ranges = set(), [], []
+    for step in code["steps"]:
+        if (not isinstance(step, dict) or not interval(step.get("span"), len(lines))
+                or not isinstance(step.get("fact"), str) or not step["fact"].strip()
+                or not isinstance(step.get("refs"), list) or not step["refs"]):
+            raise ValueError(f"E{eid}: each computation needs a reading span, fact and HLSL references")
+        start, end = step["span"]
+        span = range(start, end + 1)
+        if not covered.isdisjoint(span) or not any(lines[i-1].strip() for i in span):
+            raise ValueError(f"E{eid}: empty or overlapping computation at reading L{start}–{end}")
+        covered.update(span)
+        citations = []
+        for ref in step["refs"]:
+            if (not isinstance(ref, list) or len(ref) != 3 or not interval(ref[:2], len(source))
+                    or not isinstance(ref[2], str) or not ref[2].strip()):
+                raise ValueError(f"E{eid}: expected [first, last, exact HLSL text] inside the original")
+            a, b, text = ref
+            if [s.strip() for s in source[a-1:b]] != [s.strip() for s in text.splitlines()]:
+                raise ValueError(f"E{eid}: HLSL quotation mismatch at L{a}–{b}")
+            citations.append([a, b])
+            if [a, b] not in ranges:
+                ranges.append([a, b])
+        steps.append(dict(span=step["span"], ranges=citations, fact=step["fact"]))
+    if any(s.strip() and i not in covered for i, s in enumerate(lines, 1)):
+        raise ValueError(f"E{eid}: every nonblank reading line must belong to a computation")
+    if "ranges" in code and code["ranges"] != ranges:
+        raise ValueError(f"E{eid}: omit ranges or match the referenced ranges in first-use order")
+    return steps, ranges
+
+
+def reading(eid, code, programs):
+    program = programs.get((eid, code["stage"]))
+    if program is None or program["sid"] != code["sid"]:
+        raise ValueError(f"E{eid}: supply --shaders for this capture, stage and shader ID")
+    lines = code["reading"]
+    focus = code["focus"]
+    if (not isinstance(lines, list) or not all(isinstance(s, str) and len(s.splitlines()) <= 1 for s in lines)
+            or type(focus) is not int or not 1 <= focus <= len(lines) <= 120 or not lines[focus-1].strip()):
+        raise ValueError(f"E{eid}: expected HLSL lines and a one-based reading focus")
+    if (not isinstance(code.get("why"), str) or not code["why"].strip()
+            or any(not isinstance(code.get(k, ""), str) for k in ("inference", "fixed"))):
+        raise ValueError(f"E{eid}: explain the computation in why; use text for inference and fixed")
+    source = program.get("_source")
+    if "steps" in code:
+        if code.get("mode", "reading") != "reading" or any(k in code for k in ("first", "last", "file_index")):
+            raise ValueError(f"E{eid}: do not mix source excerpts and reading steps")
+        steps, ranges = explanation(eid, code, lines, source)
+        check = "已核对原稿引文"
+    else:
+        steps, ranges = [], code.get("ranges")
+        if (not isinstance(ranges, list) or not ranges
+                or any(not interval(r, program["lines"]) for r in ranges)):
+            raise ValueError(f"E{eid}: cite valid reconstructed HLSL line ranges")
+        check = "未复核：缺少原稿" if source is None else "仅核对原稿行范围"
+    return dict(kind="reading", stage=code["stage"], sid=program["sid"], profile=program["profile"],
+                focus=focus, ranges=ranges, why=code["why"], check=check, steps=steps,
+                inference=code.get("inference", ""), fixed=code.get("fixed", ""),
+                lines=[dict(line=i, text=s) for i, s in enumerate(lines, 1)])

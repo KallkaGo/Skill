@@ -1,0 +1,293 @@
+"""Event-local texture evidence. Only contributions.review_sources can create an EID link."""
+import re
+from collections import Counter, defaultdict
+
+from attachments import TEST, color_target, comparison_name, old_color_needed, stencil_label, stencil_may_write
+from contributions import binding_gaps, known_outputs
+from evidence import USAGE
+from overview import WORK, empty_work, mrt_unwritten_reason
+from pixels import component, failed, group_fragments
+
+
+# Static evidence needs a declaration and an actual texture operation in the same program.
+# Reflection, comments, the authored reading and names such as "t3_Mask" are not evidence.
+_TEXTURE = re.compile(r"\bTexture(?:1D|2D|3D|Cube)(?:MS)?(?:Array)?\s*(?:<[^;{}]+?>)?\s+"
+                      r"(\w+)\s*:\s*register\s*\(\s*t(\d+)\s*(?:,\s*space(\d+)\s*)?\)\s*;")
+_READ = re.compile(r"(?<![\w.:])(\w+)\s*\.\s*(Sample(?:Bias|Level|Grad|Cmp(?:LevelZero|Level)?)?|"
+                   r"Gather(?:Cmp)?(?:Red|Green|Blue|Alpha)?|Load)\s*\(")
+
+
+def shader_reads(lines):
+    """Return only unambiguous registers. Don't infer array elements or dynamic execution."""
+    text = "\n".join(lines)
+    text = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', lambda m: " " + "\n"*m[0].count("\n"),
+                  text, flags=re.S)
+    # Preprocessor conditions cannot be resolved from an arbitrary source excerpt.
+    if re.search(r"(?m)^\s*#\s*(if|ifdef|ifndef|define)\b", text):
+        return {}
+    declarations = [(name, (int(space or 0), int(slot))) for name, slot, space in _TEXTURE.findall(text)]
+    names = Counter(name for name, _ in declarations)
+    registers = Counter(key for _, key in declarations)
+    symbols = {name: key for name, key in declarations if names[name] == registers[key] == 1}
+    result = {}
+    for match in _READ.finditer(text):
+        name, op = match.groups()
+        if name in symbols and symbols[name] not in result:
+            result[symbols[name]] = (op, text.count("\n", 0, match.start()) + 1)
+    return result
+
+
+def scope(tex):
+    loc = tex.get("location") or {}
+    return loc.get("set_or_space", loc.get("space", 0)), loc.get("slot"), loc.get("array_element", 0)
+
+
+def shader_inputs(row, programs):
+    """Bind code to the current event's SID, stage, slot, space and resource, not another use of the SID."""
+    b, eid = row["bound"], row["eid"]
+    result = defaultdict(list)
+    for stage, packet in b.get("stage_textures", {}).items():
+        entries = [t for t in packet["textures"] if t["usage"] == "srv"]
+        if not entries:
+            continue
+        sid = b["shaders"].get(stage)
+        program = row.get("_sources", {}).get(stage) or programs.get((eid, stage)) or {}
+        reads = {}
+        if sid and sid == program.get("sid") and program.get("_source"):
+            if "_reads" not in program:
+                program["_reads"] = shader_reads(program["_source"])
+            reads = program["_reads"]
+        counts = Counter(scope(t)[:2] for t in entries)
+        for tex in entries:
+            rid = tex["rid"]
+            space, slot, element = scope(tex)
+            name = stage.upper() + (f" t{slot}" if type(slot) is int else " SRV")
+            if space:
+                name += f" space{space}"
+            if element:
+                name += f"[{element}]"
+            op = reads.get((space, slot))
+            stable = (packet.get("complete") and not packet.get("errors")
+                      and (packet.get("eid"), packet.get("stage")) == (eid, stage))
+            item = dict(binding=name, state="bound", label="仅绑定", reason="绑定已知，缺少与槽位对应的采样或读取证据")
+            if not stable:
+                item["reason"] = "着色阶段的纹理槽不完整"
+            elif (op and counts[space, slot] == 1 and element == 0
+                  and all(type(i) is int and i >= 0 for i in (space, slot, element))):
+                method, line = op
+                item.update(state="code", label="读取代码" if method == "Load" else "采样代码",
+                            reason=f"{method} · HLSL L{line}", method=method, line=line, sid=sid)
+            if stable and (stage, space, slot, element, rid) in row.get("_observed", ()):
+                item.update(state="observed", label="已观测读取", reason="回放记录到本事件访问该描述符，未定位到具体片元。")
+            elif stable and item["state"] == "bound":
+                issue = row.get("_source_gaps", {}).get(stage)
+                reason = row.get("_access_gap") or item["reason"]
+                item["reason"] = reason + (f"；源码：{issue}" if issue else "")
+            result[rid].append(item)
+    return result
+
+
+def _changed(fs, key, fmt, bound):
+    """Require a continuous series and at least one permitted net change for this channel."""
+    start = last = component(fs[0].get("preMod"), key, fmt)
+    for f in fs:
+        before = component(f.get("preMod"), key, fmt)
+        after = component(f.get("postMod"), key, fmt)
+        if before is None or after is None or before != last:
+            return False
+        if before != after:
+            if key == "stencil":
+                if (f.get("directShaderWrite") or set(failed(f)) - {"stencilTestFailed", "depthTestFailed"}
+                        or not stencil_may_write(bound, f, before ^ after)):
+                    return False
+            elif failed(f) or key == "depth" and (bound.get("depth_state") or {}).get("write") is False:
+                return False
+        last = after
+    return start != last
+
+
+def witnesses(traces, anchors):
+    """One reliable net change per event/resource. Do not count intermediate or rejected colors."""
+    hits, tests = {}, {}
+    for name, trace in traces.items():
+        rid, fmt = trace["rid"], trace["info"]["format"]
+        for xy, sample in trace["points"].items():
+            if not sample["complete"] or sample.get("conflicts"):
+                continue
+            for eid, fs in group_fragments(sample).items():
+                if eid not in anchors or any(f.get("serialization_error") for f in fs):
+                    continue
+                b = anchors[eid].get("bound") or {}
+                epoch = trace.get("replay_epoch")
+                if (b.get("diagnostic_epoch") and (epoch or trace["sampling"].get("method") == "probe_pixels")
+                        and epoch != b["diagnostic_epoch"]):
+                    continue
+                ref = f"{name} · ({xy[0]}, {xy[1]})"
+                if rid == b.get("depth"):
+                    keys = ("depth", "stencil")
+                    depth = b.get("depth_state") or {}
+                    if depth.get("enabled") and comparison_name(depth.get("func")) in TEST and any(
+                            not set(failed(f)) - {"depthTestFailed"} and not f.get("directShaderWrite")
+                            and type(f.get("depthTestFailed")) is bool
+                            and component(f.get("preMod"), "depth", fmt) is not None for f in fs):
+                        tests.setdefault((eid, rid), ref + " · 深度比较 " + str(depth["func"]))
+                else:
+                    layout = fmt.upper().removeprefix("DXGI_FORMAT_").split("_")[0]
+                    slots = [int(k) for k, r in b.get("rt_slots", {}).items() if r == rid]
+                    mask = color_target(b, slots[0]).get("write_mask") if len(slots) == 1 else None
+                    keys = [ch for i, ch in enumerate("RGBA") if ch in layout and (mask is None or mask & (1 << i))]
+                if (eid, rid) in hits:
+                    continue
+                changed = []
+                for key in keys:
+                    if eid in sample["changes"].get(key, ()) and _changed(fs, key, fmt, b):
+                        changed.append({"depth": "深度", "stencil": "模板"}.get(key, key))
+                if changed:
+                    channels = ("、" if rid == b.get("depth") else "").join(changed)
+                    hits[eid, rid] = dict(sampleChannels=channels, reason=f"{ref} · {channels} 前后值不同")
+    return hits, tests
+
+
+def _entry(state, label, reason, **extra):
+    return dict(state=state, label=label, reason=reason, **extra)
+
+
+def _output(row, view, witness):
+    rid, slot, b = view["rid"], view.get("slot"), row["bound"]
+    if empty_work(row["name"]):
+        return _entry("disabled", "空绘制", "间接参数表明没有执行工作。")
+    planes = (view.get("change") or {}).get("planes")
+    if rid not in known_outputs(row) and rid != b.get("depth"):
+        return _entry("unknown", "不在绑定中", "该事件的输出绑定中没有这个资源。")
+    if slot is not None:
+        slots = b.get("rt_slots") or {}
+        if slots.get(str(slot)) != rid or list(slots.values()).count(rid) != 1:
+            return _entry("unknown", "视图不唯一", "无法把资源唯一对应到这个颜色附件。")
+        mask = color_target(b, slot).get("write_mask")
+        if planes and mask is not None and any(planes.get(ch, [0, 0])[1] and not mask & (1 << i)
+                                               for i, ch in enumerate("RGBA")):
+            return _entry("unknown", "证据冲突", "被写掩码禁用的通道出现变化，需核对子资源与回放。")
+        off = mrt_unwritten_reason(row, slot, rid)
+        if off:
+            if witness or planes and any(n for _, n in planes.values()):
+                return _entry("unknown", "证据冲突", "附件未启用写入，但检测到了变化。")
+            cause = "颜色写掩码为 0" if mask == 0 else "像素着色器没有对应输出"
+            return _entry("disabled", "未写入", cause + "；预览是保留的内容。")
+    elif rid == b.get("depth"):
+        state = b.get("depth_state") or {}
+        if state.get("write") is False and not stencil_may_write(b):
+            return _entry("disabled", "只读", "不写深度或模板。")
+    if planes:
+        if rid == b.get("depth"):
+            counts = [f"{label} {planes[c][1]:,}" for c, label in (("R", "深度"), ("G", "模板")) if c in planes]
+        else:
+            counts = [f"{c} {planes[c][1]:,}" for c in ("RGB", "A") if c in planes]
+        from_eid = view.get("deltaFrom", view.get("before"))
+        reason = f"对比紧邻动作 E{from_eid} 的原始通道位：" + "，".join(counts) + " 像素变化。"
+        if any(n for _, n in planes.values()):
+            return _entry("written", "已写入", reason)
+        if witness:
+            return _entry("unknown", "证据冲突", "差分为零，但抽查点有变化，需核对子资源与回放。")
+        return _entry("unchanged", "值未变", reason + "相同值不能证明没有执行写入。")
+    if witness:
+        return _entry("written", "抽查已写入", **witness)
+    return _entry("unknown", "目标绑定", view.get("comparisonNote") or
+                  row.get("_issues", {}).get(rid) or "缺少紧邻动作的差分或像素变化，无法判断本次写入。")
+
+
+def _inputs(row, node, programs, tests):
+    checks = defaultdict(list)
+    for c in node.get("checks", ()):
+        checks[c["rid"]].append(c)
+    b = row["bound"]
+    sources = shader_inputs(row, programs)
+    for v in node.get("views", ()):
+        if v.get("role") == "input":
+            sources.setdefault(v["rid"], [])
+    for rid in node.get("reads", ()):
+        sources.setdefault(rid, [])
+    if b.get("depth") and ((b.get("depth_state") or {}).get("enabled") or
+                           (b.get("stencil_state") or {}).get("enabled")):
+        sources.setdefault(b["depth"], [])
+    result = {}
+    for rid, items in sources.items():
+        claims = checks[rid]
+        verified = [c for c in claims if c["status"] == "verified"]
+        if items:
+            best = next((x for x in items if x["state"] == "observed"),
+                        next((x for x in items if x["state"] == "code"), items[0]))
+            reason = "；".join(f"{x['binding']} · {x['reason']}" for x in items)
+            entry = _entry(best["state"], best["label"], reason, slots=items)
+            if best["state"] != "bound" and any(x["state"] == "bound" for x in items):
+                entry.update(state="partial", label="部分有读取代码" if best["state"] == "code" else "部分有访问")
+        elif (row["eid"], rid) in tests:
+            entry = _entry("tested", "深度测试", tests[row["eid"], rid])
+        elif rid == b.get("depth"):
+            depth, stencil = b.get("depth_state") or {}, b.get("stencil_state") or {}
+            modes = []
+            if depth.get("enabled"):
+                modes.append("深度比较 " + (comparison_name(depth.get("func")) or "函数未知"))
+            if stencil.get("enabled"):
+                modes.append("模板测试 " + stencil_label(b))
+            entry = (_entry("configured", "测试配置", "；".join(modes)) if modes else
+                     _entry("bound", "测试附件", "绑定深度 / 模板附件，未见启用的测试。"))
+        elif rid in b.get("rt", ()):
+            enabled = any(color_target(b, int(s)).get("enabled") for s, r in b.get("rt_slots", {}).items() if r == rid)
+            entry = (_entry("configured", "混合开启", "混合状态已开启，原颜色的实际权重取决于混合公式。")
+                     if enabled else _entry("bound", "目标原值", "颜色目标已绑定，未见使用原值的混合记录。"))
+        else:
+            entry = _entry("bound", "仅绑定", "未取得与此输入对应的着色阶段及读取指令。")
+        if verified and entry["state"] in ("bound", "configured"):
+            entry.update(state="verified", label=USAGE[verified[0]["use"]],
+                         reason="；".join(c["reason"] for c in verified))
+        if any(c.get("external") for c in claims):
+            entry["external"] = True
+        result[rid] = entry
+    return result
+
+
+def assess(spec, rows, traces, programs):
+    """Local states cannot confer a verified dependency. Emit the same gaps to HTML and CLI."""
+    selected = {n["eid"]: rows[n["eid"]] for n in spec["nodes"] if n["eid"] in rows}
+    hits, tests = witnesses(traces, selected)
+    gaps, counts = [], Counter()
+    for node in spec["nodes"]:
+        eid = node["eid"]
+        row = selected.get(eid, {})
+        if row.get("type") not in WORK:
+            continue
+        b = row.get("bound")
+        if not b:
+            gaps.append(dict(eid=eid, reason=row.get("error") or "该事件缺少绑定，无法核实输入输出。"))
+            continue
+        inputs = _inputs(row, node, programs, tests)
+        outputs = {}
+        for view in node.get("views", ()):
+            if view.get("role") == "input":
+                continue
+            rid = view["rid"]
+            state = _output(row, view, hits.get((eid, rid)))
+            if (state["state"] == "written" and view.get("slot") is not None
+                    and not old_color_needed(b, view["slot"])):
+                state["overwrite"] = True
+            outputs[rid] = state
+        for rid in [*known_outputs(row), *node.get("writes", ())]:
+            if rid not in outputs:
+                outputs[rid] = _output(row, dict(rid=rid), hits.get((eid, rid)))
+        node["io"] = dict(inputs=inputs, outputs=outputs)
+        for side, collection in node["io"].items():
+            for rid, item in collection.items():
+                counts[item["state"]] += 1
+                if item["state"] in ("bound", "unknown", "partial") or (
+                        item["state"] == "unchanged" and node.get("sourceScope") not in ("local", "focused")):
+                    gaps.append(dict(eid=eid, rid=rid, side=side, reason=item["reason"]))
+        for reason in dict.fromkeys(node.get("sourceGaps", []) + binding_gaps(b)):
+            gaps.append(dict(eid=eid, reason=reason))
+        for check in node.get("checks", ()):
+            if check.get("status") == "open" or check.get("error"):
+                reason = row.get("_issues", {}).get(check["rid"])
+                # An output probe on the same RID is not the named input witness.
+                if reason and not check.get("reference") and reason not in check["reason"]:
+                    check["reason"] += "；" + reason
+                gaps.append(dict(eid=eid, rid=check["rid"], side="upstream", reason=check["reason"]))
+    spec["quality"] = dict(status="partial" if gaps else "complete", resources=dict(counts), gaps=gaps)
