@@ -1,8 +1,9 @@
-# 默认忽略整个工作区，只发布下面两套 Skill 的运行文件和说明。
+# 默认忽略整个工作区，只发布下列 Skill 的运行文件和说明。
 # 抓帧、报告、测试、缓存、压缩包和本地反编译器均留在本机。
 *
 !/.gitignore
 !/README.md
+!/adr/
 !/rdc-render-explain/
 !/shader-reconstruction/
 

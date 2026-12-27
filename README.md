@@ -1,9 +1,10 @@
 # Skill
 
-两套可独立安装的 Codex Skill。看一帧是怎么画出来的，用 `rdc-render-explain`；从 Shader 字节码读懂计算过程，用 `shader-reconstruction`。想从抓帧一路追到 HLSL，两个都装。
+这里的 Codex Skill 可独立安装。用 `adr` 记录项目决策。要从抓帧一路追到 HLSL，可以搭配使用 `rdc-render-explain` 和 `shader-reconstruction`。
 
 | Skill | 能做什么 | 运行条件 |
 | --- | --- | --- |
+| [adr](adr/SKILL.md) | 手动记录决策及其理由，在 `docs/adr/` 下按主题维护，每个主题一份文档 | 无额外依赖 |
 | [rdc-render-explain](rdc-render-explain/SKILL.md) | 只读分析 RenderDoc 抓帧，查看 Draw / Dispatch 的输入输出、像素变化和资源来源，生成离线 HTML | Python 3.11+、RenderDoc、[RenderDoc MCP Fusion](https://github.com/KallkaGo/RenderDocMCPFusion) 和 Pillow |
 | [shader-reconstruction](shader-reconstruction/SKILL.md) | 将 DXBC / DXIL 字节码反编译为 HLSL，按效果整理有原稿行号可查的阅读版 | Python 和本机的 `Ruri.ShaderDecompiler.exe`。处理独立字节码时不需要 RenderDoc 或 MCP |
 
@@ -11,16 +12,24 @@
 
 直接把这句话发给 Codex：
 
-> 请用 $skill-installer 从 https://github.com/KallkaGo/Skill 安装 rdc-render-explain 和 shader-reconstruction。
+> 请用 $skill-installer 从 https://github.com/KallkaGo/Skill 安装 adr。
 
 也可以在 Windows PowerShell 里运行 Codex 自带的安装脚本。只需要其中一个时，在 `--path` 后只留对应的目录名。
 
 ```powershell
 $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
-python "$codexHome/skills/.system/skill-installer/scripts/install-skill-from-github.py" --repo KallkaGo/Skill --path rdc-render-explain shader-reconstruction
+python "$codexHome/skills/.system/skill-installer/scripts/install-skill-from-github.py" --repo KallkaGo/Skill --path adr rdc-render-explain shader-reconstruction
 ```
 
-安装后，两套 Skill 分别位于 `$CODEX_HOME/skills/` 下，默认是 `~/.codex/skills/`。手动安装时把两个目录并排放在这里，不要再套一层 `Skill`。
+安装后，各个 Skill 位于 `$CODEX_HOME/skills/` 下，默认是 `~/.codex/skills/`。手动安装时把所需目录并排放在这里，不要再套一层 `Skill`。
+
+## 记录项目决策
+
+确定方案后，输入 `$adr` 记录刚刚敲定的一项决策，也可以指定主题，例如 `$adr 记录本地存储为什么选 SQLite`。只有手动调用才会记录。
+
+首次写入时，技能会在目标项目下创建 `docs/adr/`。每个主题只用一份文档，文件名用英文 `kebab-case`，只写主题。标题和正文用中文，分别写明当前结论和理由。
+
+例如，本地存储选用 SQLite 时，记录保存在 `docs/adr/local-storage.md`。重复记录会跳过，新理由会补入正文。如果改用 PostgreSQL，技能会更新同一文件的标题、日期和正文，把原日期、结论和理由简记在文末的「变更记录」中。结论没变过时，不设这一节。
 
 ## 分析抓帧
 
