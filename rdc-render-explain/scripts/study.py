@@ -439,17 +439,10 @@ async def same_inputs(query, spec, sizes, written, cache):
     if not limits or left < len(limits)+1:
         return {}
     try:
-        with cache.source_budget(left):
-            try:
-                if timeline_mode(unwrap(await query("list_backend_tools"))) != "offset":
-                    return {}
-                timelines = await usage_timelines(query, limits, offsets=True)
-            finally:
-                work = cache.work()
-                budget["spent"] += work["spent"]
-                if work["limited"]:
-                    budget["limited"] = True
-                    budget["skipped"] = dict(Counter(budget["skipped"]) + Counter(work["skipped"]))
+        with cache.remaining_budget(budget):
+            if timeline_mode(unwrap(await query("list_backend_tools"))) != "offset":
+                return {}
+            timelines = await usage_timelines(query, limits, offsets=True)
     except SessionFailure:
         raise
     except FusionError:

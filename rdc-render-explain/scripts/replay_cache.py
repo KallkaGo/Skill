@@ -8,11 +8,12 @@ from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
-from fusion import (FusionError, QueryLimit, Recovery, binding_packet, check_batch, check_usage, checked_binding,
+from fusion import (FusionError, QueryLimit, Recovery, SessionFailure, StaleEvidence,
+                    binding_packet, check_batch, check_usage, checked_binding,
                     replay_epoch, timeline_cursor, timeline_mode, unwrap, valid_stage)
 
 READS = {"list_backend_tools", "list_draws", "get_bindings", "get_bound_textures", "get_texture_info",
-         "get_shader_info", "pick_pixel", "pixel_history", "find_draws_by_resource"}
+         "get_shader_info", "get_buffer_contents", "pick_pixel", "pixel_history", "find_draws_by_resource"}
 
 
 def cacheable(name, args):
@@ -164,15 +165,28 @@ class ReplayCache:
         finally:
             self.query_limit, self.query_start, self.skipped = prior
 
-    def check_budget(self, key, cost=1):
-        if self.query_limit is not None and self.fresh.total() - self.query_start + cost > self.query_limit:
+    @contextmanager
+    def remaining_budget(self, budget):
+        """Resume one report's budget after unmetered image planning."""
+        with self.source_budget(budget["limit"] - budget["spent"]):
+            try:
+                yield
+            finally:
+                work = self.work()
+                budget["spent"] += work["spent"]
+                if work["limited"]:
+                    budget["limited"] = True
+                    budget["skipped"] = dict(Counter(budget["skipped"]) + Counter(work["skipped"]))
+
+    def check_budget(self, key, cost=1, *, reserve=0):
+        if self.query_limit is not None and self.fresh.total() - self.query_start + cost + reserve > self.query_limit:
             self.skipped[key] += cost
             raise QueryLimit(f"达到回溯查询上限 {self.query_limit}，未查 {key}（--max-queries）")
 
-    def _charge(self, name, args):
+    def _charge(self, name, args, *, reserve=0):
         key = args["tool_name"] if name == "call_backend_tool" else name
         cost = len(args["points"]) if self.query_limit is not None and name == "probe_pixels" else 1
-        self.check_budget(key, cost)
+        self.check_budget(key, cost, reserve=reserve)
         self.fresh[key] += cost
 
     def _remember(self, name, args, value, *, scan=False):
@@ -240,6 +254,39 @@ class ReplayCache:
         check_batch(queries, batch["items"])
         return batch["items"]
 
+    async def _constant_batch(self, request, queries, live):
+        # Neither reflect nor get_buffer_contents forces a seek. Re-sync the
+        # GUI's remembered EID with the controller before the first fresh item.
+        features = getattr(live, "features", None)
+        if features is None:
+            return await self._fetch(request, queries)
+        eid = queries[0]["arguments"]["event_id"]
+        args = dict(event_id=eid, texture_stages="auto")
+        if "views_v1" in features:
+            args = dict(event_id=eid, fields=["pipe"])
+            if epoch := replay_epoch(live):
+                args["expected_epoch"] = epoch
+        try:
+            self._charge("constant_seek", args)
+            guard, *items = await self._fetch(request, [dict(tool="get_bindings", arguments=args), *queries])
+            answer = unwrap(guard)
+            result = answer.get("result") if isinstance(answer, dict) else None
+            if not isinstance(result, dict):
+                raise FusionError(f"E{eid}: missing constant replay result")
+            packet = unwrap(result)
+            seeks = (result.get("meta") or {}).get("replay_seeks")
+            if (not isinstance(packet, dict) or type(seeks) is not int or seeks < 1 or packet.get("eid") != eid
+                    or not isinstance(packet.get("pipe"), dict)):
+                raise FusionError(f"E{eid}: unconfirmed constant replay")
+            if "expected_epoch" in args and packet.get("replay_epoch") != args["expected_epoch"]:
+                raise StaleEvidence("Constant replay changed", "STALE_EVIDENCE")
+        except (SessionFailure, StaleEvidence):
+            raise
+        except FusionError as exc:
+            code = "QUERY_LIMIT" if isinstance(exc, QueryLimit) else "UNCONFIRMED_SEEK"
+            return [dict(ok=False, tool=q["tool"], error=dict(code=code, message=str(exc))) for q in queries]
+        return items
+
     async def _bindings(self, request, queries, live):
         # Only bundled reads report seeks by default. The GUI's full view
         # forces positioning for shader lookups without stage textures.
@@ -282,13 +329,16 @@ class ReplayCache:
         """Cache individual reads independently of batch size, order and pagination."""
         result = [None] * len(queries)
         todo = []
+        constants = all(q["tool"] == "get_buffer_contents" or
+                        q["tool"] == "get_shader_info" and q["arguments"].get("mode") == "reflect" for q in queries)
+        reserve = int(constants and (hasattr(query, "ready") or hasattr(query.live, "features")))
         for i, q in enumerate(queries):
             item = self.get(q["tool"], q["arguments"])
             if scan and item is None:
                 item = self.get("scan_bindings", q["arguments"])
             if item is None:
                 try:
-                    self._charge(q["tool"], q["arguments"])
+                    self._charge(q["tool"], q["arguments"], reserve=reserve)
                 except QueryLimit as exc:
                     result[i] = dict(index=i, tool=q["tool"], ok=False,
                                      error=dict(code="QUERY_LIMIT", message=str(exc)))
@@ -301,6 +351,9 @@ class ReplayCache:
             if not scan and all(q["tool"] == "get_bindings" for q in fresh):
                 live = await query.ready() if hasattr(query, "ready") else query.live
                 items = await self._bindings(request, fresh, live)
+            elif constants:
+                live = await query.ready() if hasattr(query, "ready") else query.live
+                items = await self._constant_batch(request, fresh, live)
             else:
                 items = await self._fetch(request, fresh)
             for i, row in zip(todo, items):

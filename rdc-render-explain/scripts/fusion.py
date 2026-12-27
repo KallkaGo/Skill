@@ -58,7 +58,7 @@ UNSUPPORTED = {"UNSUPPORTED_OPERATION", "UNSUPPORTED_TOOL", "UNKNOWN_TOOL", "MET
 READS = {"tools/list", "list_draws", "get_frame_summary", "list_backend_tools", "get_capture_status",
          "get_bindings", "get_bound_textures", "get_texture_info", "get_shader_info",
          "find_draws_by_resource", "pick_pixel", "pixel_history", "probe_pixels",
-         "diagnose_draw", "get_descriptor_access", "get_pipeline_state", "get_cbuffer_data"}
+         "diagnose_draw", "get_descriptor_access", "get_pipeline_state", "get_cbuffer_data", "get_buffer_contents"}
 
 
 def read_only(name, args):
@@ -408,6 +408,9 @@ def binding_summary(result, eid, *, detailed=False):
     )
     if limited or detailed:
         summary["truncated_fields"] = limited
+    if not detailed and (result["result"].get("meta") or {}).get("replay_seeks"):
+        # binding_packet validated the seek count. Keep that proof in a scan receipt.
+        summary["replay_confirmed"] = True
     if detailed:
         if not isinstance(packet.get("counts"), dict):
             raise FusionError(f"Missing draw counts for E{eid}")

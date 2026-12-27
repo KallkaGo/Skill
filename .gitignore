@@ -22,3 +22,7 @@ test_*.py
 !/rdc-render-explain/assets/viewer.html
 !/rdc-render-explain/assets/flow.js
 !/rdc-render-explain/assets/graph.js
+!/rdc-render-explain/assets/draw_compare.js
+!/rdc-render-explain/assets/effect_focus.js
+!/rdc-render-explain/assets/reader.css
+!/rdc-render-explain/assets/reader.js

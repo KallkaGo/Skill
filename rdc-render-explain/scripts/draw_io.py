@@ -1,5 +1,6 @@
 """Event-local texture evidence. Only contributions.review_sources can create an EID link."""
 import re
+import struct
 from collections import Counter, defaultdict
 
 from attachments import TEST, color_target, comparison_name, old_color_needed, stencil_label, stencil_may_write
@@ -17,18 +18,25 @@ _READ = re.compile(r"(?<![\w.:])(\w+)\s*\.\s*(Sample(?:Bias|Level|Grad|Cmp(?:Lev
                    r"Gather(?:Cmp)?(?:Red|Green|Blue|Alpha)?|Load)\s*\(")
 
 
-def shader_reads(lines):
-    """Return only unambiguous registers. Don't infer array elements or dynamic execution."""
+def _plain_shader(lines):
     text = "\n".join(lines)
     text = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', lambda m: " " + "\n"*m[0].count("\n"),
                   text, flags=re.S)
     # Preprocessor conditions cannot be resolved from an arbitrary source excerpt.
     if re.search(r"(?m)^\s*#\s*(if|ifdef|ifndef|define)\b", text):
-        return {}
+        return ""
+    return text
+
+
+def shader_reads(lines, *, names_by_slot=None):
+    """Return only unambiguous registers. Don't infer array elements or dynamic execution."""
+    text = _plain_shader(lines)
     declarations = [(name, (int(space or 0), int(slot))) for name, slot, space in _TEXTURE.findall(text)]
     names = Counter(name for name, _ in declarations)
     registers = Counter(key for _, key in declarations)
     symbols = {name: key for name, key in declarations if names[name] == registers[key] == 1}
+    if names_by_slot is not None:
+        names_by_slot.update((key, name) for name, key in symbols.items())
     result = {}
     for match in _READ.finditer(text):
         name, op = match.groups()
@@ -55,7 +63,8 @@ def shader_inputs(row, programs):
         reads = {}
         if sid and sid == program.get("sid") and program.get("_source"):
             if "_reads" not in program:
-                program["_reads"] = shader_reads(program["_source"])
+                program["_texture_names"] = {}
+                program["_reads"] = shader_reads(program["_source"], names_by_slot=program["_texture_names"])
             reads = program["_reads"]
         counts = Counter(scope(t)[:2] for t in entries)
         for tex in entries:
@@ -76,7 +85,9 @@ def shader_inputs(row, programs):
                   and all(type(i) is int and i >= 0 for i in (space, slot, element))):
                 method, line = op
                 item.update(state="code", label="读取代码" if method == "Load" else "采样代码",
-                            reason=f"{method} · HLSL L{line}", method=method, line=line, sid=sid)
+                            reason=f"{method} · HLSL L{line}", method=method, line=line, sid=sid,
+                            stage=stage, symbol=program["_texture_names"][space, slot],
+                            resourceName=tex.get("resource_name") or "")
             if stable and (stage, space, slot, element, rid) in row.get("_observed", ()):
                 item.update(state="observed", label="已观测读取", reason="回放记录到本事件访问该描述符，未定位到具体片元。")
             elif stable and item["state"] == "bound":
@@ -85,6 +96,125 @@ def shader_inputs(row, programs):
                 item["reason"] = reason + (f"；源码：{issue}" if issue else "")
             result[rid].append(item)
     return result
+
+
+# Only the flat float4 layout emitted by Ruri has a direct index -> byte offset
+# here. Packed members, descriptor arrays and other spaces need reflection.
+_BLOCK = re.compile(r"\bcbuffer\s+\w+\s*:\s*register\s*\(\s*b(\d+)\s*(?:,\s*space0\s*)?\)\s*"
+                    r"\{\s*float4\s+(\w+)\s*\[\s*(\d+)u?\s*\]\s*:\s*packoffset\s*\(\s*c0\s*\)\s*;\s*\}")
+
+
+def constant_layout(row, programs):
+    """One literal use per lane. A dynamic subscript never expands the whole buffer."""
+    eid = row["eid"]
+    blocks, uses, gaps = {}, {}, []
+    for stage, sid in (row["bound"].get("shaders") or {}).items():
+        p = programs.get((eid, stage))
+        if not p or not p.get("profile") or not p.get("_source"):
+            continue
+        if p["sid"] != sid:
+            gaps.append(f"{stage.upper()} Shader 与本次绑定不符")
+            continue
+        text = _plain_shader(p["_source"])
+        slots = Counter(int(n) for n in re.findall(r"\bregister\s*\(\s*b(\d+)\s*(?:,\s*space0\s*)?\)", text))
+        declarations = list(_BLOCK.finditer(text))
+        # A local array shadowing a block member cannot be resolved by name.
+        names = Counter(re.findall(r"\b(?:float|half|uint|int|bool)[1-4]?\s+(\w+)\s*\[", text))
+        if not text or len(declarations) < len(re.findall(r"\bregister\s*\(\s*b\d+\b", text)):
+            gaps.append(f"{stage.upper()} 含无法静态定位的常量布局或预处理条件")
+        for m in declarations:
+            slot, name, count = int(m[1]), m[2], int(m[3])
+            label = f"{stage.upper()} b{slot}"
+            if slots[slot] != 1 or names[name] != 1 or not 0 < count <= 4096:
+                gaps.append(f"{label} 的槽位、符号或数组长度不明确")
+                continue
+            blocks[stage, slot] = dict(stage=stage, sid=sid, symbol=name, binding=f"b{slot}",
+                                       count=count, line=text.count("\n", 0, m.start(2))+1)
+            refs = uses[stage, slot] = {}
+            access = re.compile(r"(?<![\w.:])" + re.escape(name) + r"\s*\[\s*"
+                                r"(?:(0|[1-9]\d{0,3})[uU]?\s*\](?:\s*\.\s*([xyzw]{1,4})\b)?"
+                                r"(?!\s*[.\[]))?")
+            for hit in access.finditer(text):
+                if hit.start() == m.start(2):
+                    continue
+                if hit[1] is None or int(hit[1]) >= count:
+                    gaps.append(f"{label} 含动态或无法定位的下标或分量")
+                    continue
+                for lane in hit[2] or "xyzw":
+                    key = f"{hit[1]}.{lane}"
+                    if key not in refs:
+                        refs[key] = (text.count("\n", 0, hit.start()) + 1, hit[0])
+    return blocks, uses, list(dict.fromkeys(gaps))
+
+
+def constant_extent(block, bound):
+    """The descriptor can be larger than the resource. Only their intersection is readable."""
+    if (not isinstance(bound, dict) or bound.get("descriptorType") != "ConstantBuffer"
+            or type(bound.get("arrayElement")) is not int or bound["arrayElement"] != 0
+            or not isinstance(bound.get("rid"), str) or not re.fullmatch(r"ResourceId::[1-9]\d*", bound["rid"])
+            or not all(type(bound.get(k)) is int and bound[k] >= 0
+                       for k in ("byteOffset", "byteSize", "bufferSize", "blockByteSize"))
+            or bound["blockByteSize"] != 16 * block["count"]):
+        return 0
+    return min(bound["byteSize"], bound["blockByteSize"], bound["bufferSize"] - bound["byteOffset"])
+
+
+def lane_offset(key):
+    index, lane = key.split(".")
+    return int(index)*16 + "xyzw".index(lane)*4
+
+
+def constant_lane(block, bound, key, use, bits, fmt="float", **extra):
+    index, lane = key.split(".")
+    code = {"float": "f", "uint": "I", "int": "i"}[fmt]
+    value = struct.unpack(">"+code, bytes.fromhex(bits))[0]
+    return dict(stage=block["stage"], sid=block["sid"], binding=f"{block['binding']}[{index}].{lane}",
+                line=use[0], symbol=block["symbol"], reference=use[1], rid=bound["rid"], format=fmt,
+                value=format(value, ".7g") if fmt == "float" else str(value), bits=bits,
+                byteOffset=bound["byteOffset"], laneOffset=bound["byteOffset"]+lane_offset(key), **extra)
+
+
+def constant_registers(eid, blocks, uses, samples):
+    """Link measured lanes to literal HLSL accesses without sharing values by SID."""
+    result, seen, physical = [], {}, {}
+    if not isinstance(samples, list):
+        raise ValueError(f"E{eid}: expected a list of constant samples")
+    for sample in samples:
+        if (not isinstance(sample, dict) or not isinstance(sample.get("bound"), dict)
+                or type(sample.get("slot")) is not int or not isinstance(sample.get("stage"), str)
+                or not isinstance(sample.get("inference", ""), str)):
+            raise ValueError(f"E{eid}: malformed constant sample")
+        stage, slot = sample["stage"], sample["slot"]
+        block = blocks.get((stage, slot))
+        b, offset, raw = sample["bound"], sample["offset"], sample["hex"]
+        lane, fmt = sample["component"], sample.get("format", "float")
+        error = f"E{eid}:{stage} b{slot}: invalid constant sample"
+        if (not block or sample["eid"] != eid or sample["sid"] != block["sid"]
+                or constant_extent(block, b) < 16
+                or lane not in ("x", "y", "z", "w") or fmt not in ("float", "uint", "int")
+                or not re.fullmatch(r"[0-9a-fA-F]{32}", raw)
+                or type(offset) is not int):
+            raise ValueError(error)
+        relative = offset - b["byteOffset"]
+        index = relative // 16
+        if relative < 0 or relative % 16 or relative+16 > constant_extent(block, b):
+            raise ValueError(error + " (offset or size)")
+        register = (b["rid"], b["byteOffset"])
+        if seen.setdefault((stage, slot), register) != register:
+            raise ValueError(error + " (conflicting binding)")
+        key = f"{index}.{lane}"
+        use = uses[stage, slot].get(key)
+        if not use:
+            raise ValueError(error + " (no static reference to this lane)")
+        # The annotation selects one lane, but the sample measured all four.
+        data = bytes.fromhex(raw)
+        for start in range(0, 16, 4):
+            bits = data[start:start+4][::-1].hex()
+            if physical.setdefault((b["rid"], offset + start), bits) != bits:
+                raise ValueError(error + " (conflicting bytes)")
+        bits = physical[b["rid"], offset + 4*"xyzw".index(lane)]
+        result.append(constant_lane(block, b, key, use, bits, fmt, inference=sample.get("inference", "")))
+    return result + list(blocks.values()), physical
 
 
 def _changed(fs, key, fmt, bound):
@@ -254,6 +384,8 @@ def assess(spec, rows, traces, programs):
     for node in spec["nodes"]:
         eid = node["eid"]
         row = selected.get(eid, {})
+        if node.get("constants") and (row.get("type") not in WORK or not row.get("bound")):
+            raise ValueError(f"E{eid}: constant samples need this event's shader bindings")
         if row.get("type") not in WORK:
             continue
         b = row.get("bound")

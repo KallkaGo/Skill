@@ -3,6 +3,8 @@ const flowGraph=(()=>{
   const viewport=$("flowViewport"),world=$("flowWorld"),panel=$("flowPane");
   const pointers=new Map();
   let scale=1,x=0,y=0,moved=false,expanded=new Set(),current;
+  let widthAtFit=0,heightAtFit=0;
+  const sameSize=()=>widthAtFit===viewport.clientWidth&&heightAtFit===viewport.clientHeight;
   function transform(){
     world.style.transform="translate("+x+"px,"+y+"px) scale("+scale+")";
     const pitch=Math.max(14,20*scale);
@@ -12,9 +14,10 @@ const flowGraph=(()=>{
   }
   function fit(all=false){
     const w=viewport.clientWidth,h=viewport.clientHeight;
-    // At phone widths, keep the focused node legible; Fit can show all branches.
-    const ratio=Math.min(1.18,(w-42)/world.offsetWidth,(h-146)/world.offsetHeight);
-    scale=Math.max(all ? .12 : Math.min(.73,(w-26)/302),ratio);
+    widthAtFit=w;heightAtFit=h;
+    const ratio=Math.min(1.18,(w-30)/world.offsetWidth,(h-132)/world.offsetHeight);
+    // The first layout includes both ends. Keep expanded lists readable while panning.
+    scale=Math.max(!all&&expanded.size?Math.min(.82,(w-30)/world.offsetWidth):.12,ratio);
     x=(w-world.offsetWidth*scale)/2;y=(h-world.offsetHeight*scale)/2;
     transform();
   }
@@ -25,6 +28,16 @@ const flowGraph=(()=>{
   function open(viewIndex=node.views?.indexOf(view)??0){
     showOverview(false);
     choose(node,Math.max(0,viewIndex));
+  }
+  function label(){
+    const back=panel.hidden&&node===current;
+    $("flowMode").querySelector("span").textContent=back?"返回 Flow":"Flow";
+    $("flowMode").setAttribute("aria-label",back?"返回 Flow":"Flow 资源画布");
+  }
+  function inspectView(v){
+    open(node.views.indexOf(v));
+    if(v.change)$("cumulative").click();
+    $("media").scrollIntoView({block:"start"});
   }
   function resources(output,views){
     const rows=new Map();
@@ -72,6 +85,10 @@ const flowGraph=(()=>{
     }
     const result=[...rows.values()];
     if(!output)result.sort((a,b)=>b.links.length-a.links.length);
+    if(data===reader.report){
+      const rank=r=>r.evidence?.state==="written"||materialName(node,r.rid)?0:r.links.length?1:r.view?2:3;
+      result.sort((a,b)=>rank(a)-rank(b));
+    }
     return result;
   }
   function column(output,views){
@@ -80,20 +97,23 @@ const flowGraph=(()=>{
     const summary=data.firstLook?rows.length+" 项绑定":
       noImage?rows.length-noImage+" 张预览 · "+noImage+" 项绑定":String(rows.length);
     heading.append(el("span",summary));col.append(heading);
-    const limit=Math.max(7,Math.floor((viewport.clientHeight-155)/76)),more=expanded.has(output);
+    const tight=world.classList.contains("compact");
+    const limit=Math.max(3,Math.floor((viewport.clientHeight-182)/(tight?68:94))),more=expanded.has(output);
     if(!rows.length)col.append(el("span",node.ops?.every(op=>op.empty)?"零工作量":"未收录资源","sub"));
     for(const {view:v,rid,links,usage,evidence} of rows.slice(0,more?rows.length:limit)){
       const card=el("div","","flowCard");card.dataset.rid=rid;
       const tone=evidence?evidenceTone(evidence):links.length?"proven":"bound";
       card.dataset.tone=tone;
-      const asset=v?btn("",()=>open(node.views.indexOf(v))):el("div","");
+      const asset=v?btn("",()=>inspectView(v)):el("div","");
       asset.className="flowAsset";
+      if(v&&v===view)asset.classList.add("selectedResource");
       if(v)asset.append(textureThumb(v));
       const name=v?bindingName(v):usage||(output?"阶段输出":"阶段输入");
       const title=v?.slot!=null&&evidence?"RT "+v.slot:
         v?.label.startsWith("深度")&&v.label.includes(" · 模板")?"深度 / 模板":name;
-      const label=el("span",title);
-      const meta=el("small",short(rid));
+      const alias=!output&&materialName(node,rid);
+      const label=el("span",alias||title);
+      const meta=el("small",(alias?title+" · ":"")+short(rid));
       if(evidence?.external)meta.append(el("em","外部输入"));
       label.append(meta);asset.append(label);
       if(evidence){
@@ -111,7 +131,19 @@ const flowGraph=(()=>{
       }
       if(v)asset.title+="\n查看大图";
       card.append(asset);
-      for(const [stage,why] of links){
+      if(links.length>1){
+        const chooser=el("select","","flowLink");
+        const direction=output?"下游":"上游";
+        chooser.setAttribute("aria-label",short(rid)+" 的"+direction+"绘制");
+        chooser.add(new Option("查看"+direction+" · "+links.length+" 笔",""));
+        for(const [stage,why] of links){
+          const option=new Option("E"+stage.eid+" · "+stage.title,stage.eid);
+          option.title=why;chooser.add(option);
+        }
+        chooser.onchange=()=>{if(chooser.value)followResources(byEid.get(+chooser.value),[rid])};
+        card.append(chooser);
+      }else if(links.length){
+        const [stage,why]=links[0];
         const link=btn("",()=>followResources(stage,[rid]));link.className="flowLink";
         link.title=why;link.dataset.eid=stage.eid;
         link.append(icon(output?"output":"input"),el("span","E"+stage.eid,"mono"),el("span",stage.title));
@@ -128,8 +160,10 @@ const flowGraph=(()=>{
     }
     return col;
   }
-  function draw(){
+  function draw(resume=false){
     if(current!==node){current=node;expanded.clear()}
+    const tight=viewport.clientWidth<1040||viewport.clientHeight<735;
+    world.classList.toggle("compact",tight);
     const i=nodes.indexOf(node);
     $("flowPrev").disabled=i===0;$("flowNext").disabled=i===nodes.length-1;
     $("flowCaption").textContent=[node.chapter,i+1+" / "+nodes.length].filter(Boolean).join("　·　");
@@ -138,11 +172,14 @@ const flowGraph=(()=>{
     const center=el("div","","flowCore");
     const count=node.ops?.length?" · "+node.ops.length+" 个事件":"";
     center.append(el("span",idLabel(node)+count,"mono"),el("h2",node.title));
-    if(view){
-      const picture=btn("",()=>open());picture.className="flowPicture";
-      picture.append(textureThumb(view),el("span",view.label+" · "+short(view.rid)));
+    const shown=view?.role==="input"?(outputs.find(v=>!v.unwritten)||view):view;
+    if(shown){
+      const picture=btn("",()=>inspectView(shown));picture.className="flowPicture";
+      picture.append(textureThumb(shown),el("span",shown.label+" · "+short(shown.rid)));
       center.append(picture);
-    }else center.append(el("p",node.note));
+    }
+    if(node.story)center.append(el("p",node.story[1]+"　"+node.story[2],"flowPlain"));
+    else if(!view)center.append(el("p",node.note));
     const evidence=Object.keys(node.io?.inputs||{}).length||Object.keys(node.io?.outputs||{}).length||
       sourceRelations(node).length;
     const detail=btn(data.firstLook?"查看绑定":evidence?"查看读写详情":"查看阶段详情",()=>{
@@ -154,7 +191,7 @@ const flowGraph=(()=>{
     const ns="http://www.w3.org/2000/svg",wires=document.createElementNS(ns,"svg");
     wires.id="flowWires";wires.setAttribute("aria-hidden","true");
     world.replaceChildren(wires,center,left,right);
-    const gap=83,width=2*(gap+left.offsetWidth)+center.offsetWidth;
+    const gap=tight&&viewport.clientWidth<960?30:83,width=2*(gap+left.offsetWidth)+center.offsetWidth;
     const height=Math.max(...[center,left,right].map(c=>c.offsetHeight));
     world.style.width=width+"px";world.style.height=height+"px";
     wires.style.width=width+"px";wires.style.height=height+"px";
@@ -179,14 +216,14 @@ const flowGraph=(()=>{
         card.addEventListener("focusout",()=>highlight(false));
       });
     }
-    fit();
+    if(resume)transform();else fit();
   }
   function show(){
     if(!panel.hidden){open();return}
     if(!byEid){
       const effect=reports.frame?.nodes.find(n=>n.eid===reports.focus.nodes[0].eid);
       activate(frameReport,effect);
-    }else if(reports.frame&&data!==reports.frame){
+    }else if(reports.frame&&data!==reports.frame&&data!==reader.report){
       const candidates=quick?reports.frame.nodes.filter(s=>node.events.some(e=>e[0]===s.eid)):[];
       const target=quick?candidates.find(s=>s.eid===reports.focus.nodes[0].eid)||candidates[0]:reports.frame.nodes.find(s=>s.eid===node.eid);
       const rid=view?.rid;
@@ -197,12 +234,15 @@ const flowGraph=(()=>{
     panel.hidden=false;document.body.classList.add("flow-open");sidebar(false,true);
     $("scroll").hidden=true;$("miniSteps").hidden=true;$("gotoCode").hidden=true;
     for(const id of ["quickMode","focus","frame"])pressed($(id),false);
-    pressed($("flowMode"),true);draw();
+    pressed($("flowMode"),true);
+    label();
+    draw(current===node&&sameSize());
     viewport.focus({preventScroll:true});
   }
   function hide(){
     if(panel.hidden)return;
     panel.hidden=true;pressed($("flowMode"),false);world.replaceChildren();pointers.clear();
+    label();
     viewport.classList.remove("panning");
     document.body.classList.remove("flow-open");sidebar(desiredDesktopOpen(),true);
   }
@@ -228,6 +268,7 @@ const flowGraph=(()=>{
   viewport.onpointerdown=e=>{
     if(e.button!==0)return;
     if(!pointers.size)moved=false;
+    if(e.target.closest("select"))return;
     pointers.set(e.pointerId,[e.clientX,e.clientY]);
     e.target.setPointerCapture(e.pointerId);
   };
@@ -251,10 +292,11 @@ const flowGraph=(()=>{
     if(moved&&e.detail){e.preventDefault();e.stopPropagation()}
   },true);
   viewport.onkeydown=e=>{
+    if(e.target.closest("select"))return;
     const actions={ArrowLeft:()=>x+=60,ArrowRight:()=>x-=60,ArrowUp:()=>y+=60,ArrowDown:()=>y-=60,
       "+":()=>zoom(1.25),"=":()=>zoom(1.25),"-":()=>zoom(.8),"0":()=>fit(true),Escape:()=>open()};
     if(Object.hasOwn(actions,e.key)){e.preventDefault();actions[e.key]();transform()}
   };
-  new ResizeObserver(()=>{if(!panel.hidden)fit()}).observe(viewport);
-  return {draw,hide};
+  new ResizeObserver(()=>{if(!panel.hidden&&!sameSize())draw()}).observe(viewport);
+  return {draw,hide,label};
 })();

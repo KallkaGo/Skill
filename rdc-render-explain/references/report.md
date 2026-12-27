@@ -16,17 +16,24 @@ python -B -X utf8 "<工具>" inspect "<场景.rdc>" --eids 48 41 -o "<输出>/fi
 - 每个事件最多取一张执行后的累计图，优先可写的低编号颜色槽，再看纹理 UAV 或深度附件。不把累计图当本次贡献。输入和其余 MRT 看绑定；没有合适画面的事件仍保留。速览不做差分、网格、上游回溯、像素调试或 Shader 读取。需要 `--follow`、`--upstream`、`--diagnose` 时另用 JSON 输出。
 - 先交付 `first.html`。同名 `first.json` 是普通精查回执，后面用 `--reuse` 或 `report --auto-io` 自动合入。仅在需要限定回执时用 `--details` 指名。完整报告用新文件名并共用缓存；不在同一个输出路径上替换读者正在看的页面。
 
-## 只重建需要解释的 Shader
+## 逐笔提供完整着色器
 
-先用绑定和变化位置确定问题。复制、遮挡或混合状态足以解释时，不重建整条链。只有需要说明计算或验证输入操作时才选实际影响该输出的 EID 与阶段。把同轮目标合在一次 `shaders --targets` 中；不要把所有出现过的 VS、PS、CS 都传进去。没有逐行讲解的节点仍保留读写、目标和必要的上下游依据。
+精查范围内每个 Draw / Dispatch 的每个有效阶段都应有完整代码，包括不读纹理的 VS、只写模板的绘制、复用程序和未写阅读版的事件。优先用 `study --ruri` 一次准备所选绘制。用独立回执时，按实际绑定将所选事件的全部阶段合为一次 `shaders --targets`；不扫描无关事件，不给没有 PS 的绘制虚构 PS。
+
+如果 `scan --bindings` 未确认回放已定位到该事件，报告只用它的动作索引，不按候选绑定套用其他事件的代码。用 `--auto-io` 或 `--details` 补查绑定；该事件自己的 `--shaders` 回执仍可显示原稿。
 
 有匹配的真实源码就引用源码。否则对有原始 DXBC/DXIL 的关键事件用本机 `shader-reconstruction`，先读它的 SKILL.md 和本机运行方式。把下面的目标替换为已确认的 EID、阶段，已有同一捕获的结果不要重跑：
 
 ```powershell
-python -B -X utf8 "<工具>" shaders "<场景.rdc>" --targets 48:ps 53:cs --ruri "<本机 Ruri DLL 或 EXE>" -o "<输出>/shaders.json"
+python -B -X utf8 "<工具>" shaders "<场景.rdc>" --targets 48:vs 48:ps 53:cs --ruri "<本机 Ruri DLL 或 EXE>" -o "<输出>/shaders.json"
+python -B -X utf8 "<工具>" report "<场景.rdc>" "<输出>/region.recipe.json" --auto-io --shaders "<输出>/shaders.json" --read-constants --media none -o "<输出>/region.html"
 ```
 
-命令调用 `$CODEX_HOME/skills/shader-reconstruction/scripts/reconstruct.py`（默认用户目录下的 .codex）。已设置 RURI_SHADER_DECOMPILER 时可省略 --ruri。回执中的 file 相对 shaders.json，指向本地 HLSL 原稿。按 [从输出反推算法](shader.md) 编写带逐段引文的阅读版，随报告传 `--details` 核对实际绑定的程序。无源码且无法重建时，写明能核实的文字结论及缺口，不回退到反汇编。
+命令调用 `$CODEX_HOME/skills/shader-reconstruction/scripts/reconstruct.py`（默认用户目录下的 .codex）。已设置 RURI_SHADER_DECOMPILER 时可省略 --ruri。回执中的 file 相对 shaders.json，指向本地 HLSL 原稿。生成后全文随 HTML 离线保存，同阶段同 SID 只嵌入一份，在各自 EID 的「HLSL」中打开。「关键代码」保留[逐段解读](shader.md)，只为关键算法编写，不是查看全文的前提。
+
+`--study` 自动复用已有常量，不为旧底稿隐式发起常量查询。已获准回放时，给旧底稿或带 Shader 回执的自动报告加 `--read-constants`，用 `--max-queries` 的余量读取尚无常量回执的事件。已有部分回执但预算不足的事件，按 [study 说明](study.md) 重新准备。回执中 `constant_lanes` 为显示的分量数，`automatic_lanes` 为其中直接按代码引用生成的数量；`constant_gaps` 只列已尝试取值时遇到的缺口。无缺口不代表所有程序均已取值。
+
+交付前检查 `missing_shader_sources`。值为阶段列表时，补齐相应程序与原稿；空列表表示未取得绑定阶段，先核对该事件绑定。若原 study 缺文件，恢复其原稿或用完整阶段重新准备新 study。无源码且无法重建时写明具体缺口，不回退到反汇编。概览、速览和仅作上下文的未精查事件不要求反编译。
 
 ## 普通报告用最小配方
 
@@ -46,6 +53,36 @@ python -B -X utf8 "<工具>" shaders "<场景.rdc>" --targets 48:ps 53:cs --ruri
 
 确认各输出方向一致且需要反转时，在配方顶层写 `"flipOutputs":true`，自动应用于颜色、UAV 和深度附件，不反转材质输入。单张图的显式 `flipY` 优先。只展示执行后的累计图或逐通道变化时，无需给每个输出写 `before`；需要手动拖动比较时才填它。显式 `links` 仍要求两端声明对应的 `writes` 和 `reads`。
 
+## 效果讲解配方
+
+正式多绘制局部报告在最小配方基础上给**每个节点**增加下列讲解，保留完整的 `eid/title/note` 与原有代码。用中文短句，不要让读者先学会操作 RenderDoc。单次绑定、速览、圈选定位和整帧章节仍用各自流程。
+
+~~~json
+{
+  "eid":41,
+  "chapter":"柔光",
+  "guide":{
+    "title":"灯光周围的柔光是怎么来的？",
+    "note":"先留下亮部，再扩散到邻近位置，最后与原画面合成。",
+    "steps":[
+      [41,"挑出亮部","把较暗的颜色压低，只留下灯光等亮区。"],
+      [48,"叠回柔光","把散开的亮色加回画面，灯光边缘就有了一圈柔和的光。"]
+    ]
+  },
+  "title":"挑出高亮的部分",
+  "story":["已经画好的场景颜色","把亮度同阈值比较，压低较暗部分。","小图里只留下灯光等亮区，给下一步扩散。"],
+  "materials":{"ResourceId::24":"场景底色：RGB 用来计算亮度"},
+  "note":"这里放能复核本次判断的采样点、实际变化及限制。"
+}
+~~~
+
+- 顶层 `highlight` 选一个读者一眼就能看出作用的代表 EID（必须有 `story`），打开即看该步。`start` 选成片，确认方向正常、确实有颜色输出。没有 `highlight` 时先看成片与总览。`summary` 或 `guideIntro` 用两三句话讲清画面做法。没有 `story` 的旧配方仍从逐笔查看开始。
+- `chapter` 按视觉目的归组。每章只在一个代表节点写 `guide`：`title` 为一个具体问题，`note` 概括效果，`steps` 为按先后排列的 `[EID, 短标签, 一句白话解释]`。选 2–4 步就能讲清时，不用列出全部绘制；单笔不硬拆。EID 必须是本报告中不重复的锚点，且包含代表节点，可用更早的画面作为起点。顺序不等于数据依赖。其余绘制始终保留在详情及完整 Flow，不能为缩短流程删证据。
+- 同一局部的前后对照可用 `guide.focus` 指定其中一个步骤的 EID，共用它的取景框。先确认图像坐标、朝向和范围可比；只共用取景，不借用其它绘制的变化标记。
+- 每笔 `story` 仍按输入、处理、输出各写一句，保留在绘制详情。使用直观名称，名词首次出现时说明用途。证据不足时只讲能证实的部分。数值和着色器解读留在 `note` 与 `code`；共用算法时不能套用代表节点的参数。完整代码仍须逐笔可见。
+- `materials` 可选，键只能是本次 `io.inputs` 的真实资源 ID，优先给影响结论的纹理写“短名：通道及用途”。从纹理、通道、绑定和 HLSL 核实，不靠文件名猜，不确定的用途标成推断。资源编号和槽位保留在详细视图。
+- 局部图依据实际差分自动取景。「标出变化」用橙色指示所选通道的变化位置，「看全图」用白框给出局部位置，详情计数来自整个附件。模板标记面积、颜色变化面积、几何覆盖和实际最终可见面积不能混用。没有差分时只能显示累计结果。
+
 ## 生成详情
 
 ```powershell
@@ -53,7 +90,7 @@ python -B -X utf8 "<工具>" report "<场景.rdc>" "<输出>/region.recipe.json"
 python -B -X utf8 "<工具>" report "<场景.rdc>" "<输出>/frame.recipe.json" --index "<输出>/overview.json" --auto-io --shaders "<输出>/shaders.json" -o "<输出>/flow.html"
 ```
 
-带阅读版或已有重建稿时，优先传 `--shaders`，即使不展示代码也能核对输入。已有完整动作索引可传 `--index` 复用；局部追踪没有索引时省略，不为此补扫。有标记时追加 `--selection "<标记.json>"`。每次选新输出名；若连接器无法接入本机 Fusion 共享服务，只用已授权的 rdc_fusion 工具完成可核对的分析，明确报告是否生成。
+已有独立重建回执时显式传 `--shaders`。已有完整动作索引可传 `--index` 复用；局部追踪没有索引时省略，不为此补扫。有标记时追加 `--selection "<标记.json>"`。每次选新输出名；若连接器无法接入本机 Fusion 共享服务，只用已授权的 rdc_fusion 工具完成可核对的分析，明确报告是否生成。
 
 **时间花在哪？** `elapsed_ms` 只计本次命令。正式报告的 `phase_ms` 依次计入读取配方与索引（prepare）、自动取证和绑定（evidence，含自动差分）、预览与网格（media，含显式隔离和代码）、收尾写盘（finalize）。`cache.wait_ms` 按工具列出实际请求等待，首次调用可能包括连接；批量按整批耗时，不能再加到阶段时间上。若命令耗时短而交付慢，先排查命令间重复探索与配方整理，而不是增加回放并发。
 
@@ -115,7 +152,7 @@ Flow 的资源线描述**这次调用**。有读取路径、测试记录或写�
 
 回执与 HTML 内的 `quality` 使用相同判定。`resources` 按锚点、方向、RID 统计；`status=partial` 时，先看 `gaps` 中影响用户问题的 EID、RID、方向和原因。
 
-1. 输入仅有绑定：核对实际阶段与槽位，缺原稿时用 `shaders` 只重建关键程序并传 `--shaders`。若仍无法证明分支执行，结论停在“代码中有此采样”。
+1. 输入仅有绑定：核对实际阶段与槽位，缺原稿时用 `shaders` 补齐所选绘制的程序并传 `--shaders`。若仍无法证明分支执行，结论停在“代码中有此采样”。
 2. 输出未命中：看写掩码、目标格式、子资源和测试状态，用变化区内与边缘对照点做 `trace`，或明确给出 `before` + `isolate`。不要将其他 MRT 的变化当成这个附件的写入。
 3. 来源影响结论：在回执中对照 `open_sources`、`source_gaps` 和 `auto_sources.query_budget`。遇到覆盖、复制、清除或版本断点先核实范围。不要把候选写入改成边界。没有请求来源的事件不列入 `unchecked`；零变化是本次对比的结果，不等于禁写。
 

@@ -360,6 +360,75 @@ canvas{display:block}
 }
 #gotoCode{color:var(--body);padding-inline:9px}
 #gotoCode svg{color:var(--icon)}
+#showHlsl{background:var(--wash);color:var(--copper);font:600 13px var(--mono);padding:7px 10px;flex:none}
+.guided #showHlsl,.graph #showHlsl,.flow-open #showHlsl{display:none}
+#shaderDialog{width:min(1180px,96vw);max-width:96vw;max-height:92dvh;padding:0;border:1px solid var(--line);border-radius:14px;background:var(--sheet);color:var(--body);box-shadow:var(--lift)}
+#shaderDialog[open]{display:flex;flex-direction:column}
+#shaderDialog::backdrop{background:#10101380}
+#shaderDialog header,#shaderTools{padding:12px 16px;border-bottom:1px solid var(--faint)}
+#shaderTitle{font-size:15px;font-weight:600;color:var(--ink)}
+#shaderTabs{gap:4px}
+#shaderTabs button{font:600 13px var(--mono);background:var(--soft)}
+#shaderTabs .on{color:var(--copper);background:var(--wash);box-shadow:inset 0 0 0 1px var(--accent)}
+#shaderInfo{overflow-wrap:anywhere}
+#shaderTools button,.formula small button{padding:4px 7px;color:var(--blue)}
+#shaderTools button.on{background:var(--wash);color:var(--copper)}
+#shaderTools #shaderCompare{background:var(--tint);color:var(--verified);font-weight:600}
+#shaderDiff{overflow:auto;min-height:0;max-height:68dvh;padding:14px 18px 20px}
+#shaderDiff select,#shaderSymbols input{background:var(--soft);border-radius:7px;padding:6px 10px;max-width:100%}
+#shaderDiff option{background:var(--sheet)}
+#shaderDiff select{font-weight:500;color:var(--ink)}
+#shaderDiff .pair{padding-bottom:12px;border-bottom:1px solid var(--line)}
+#shaderDiff .pair select{max-width:min(56vw,440px)}
+#shaderDiff .diffBody{display:grid;grid-template-columns: minmax(210px,30%) minmax(0,1fr);gap:22px;margin-top:12px}
+#shaderDiff .diffBody.largeMasks{grid-template-columns:1fr}
+#shaderDiff .largeMasks .figures{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#shaderDiff .largeMasks canvas{max-height:36dvh}
+#shaderDiff .zoomMasks{color:var(--blue);padding:4px}
+#shaderDiff figure{margin:10px 0 0}
+#shaderDiff .matte{display:grid;place-items:center;background:#22242a;min-height:66px;color:#ddd;border-radius:7px;overflow:hidden}
+#shaderDiff canvas{display:block;width:100%;max-height:18dvh;object-fit:contain}
+#shaderDiff figcaption{font-size:13px;margin:4px 0}
+#shaderDiff h4{margin:10px 0 4px;font-size:14px;color:var(--ink)}
+#shaderDiff .tri{display:grid;grid-template-columns:34% 33% 33%;align-items:center;border-bottom:1px solid var(--faint);padding:7px 0}
+#shaderDiff .tri>*{overflow-wrap:anywhere;min-width:0;padding:0 6px}
+#shaderDiff .tri>div:last-child{color:var(--copper)}
+#shaderDiff .tri small{display:block;color:var(--quiet);font:12px/1.5 var(--sans)}
+#shaderDiff .tri button{padding:0;color:var(--blue);white-space:normal;text-align:left;font:600 13px/1.5 var(--mono)}
+#shaderDiff .tri img{float:left;width:42px;height:42px;object-fit:contain;margin-right:8px;background:var(--code);border-radius:4px}
+#shaderDiff .colHeads{position:sticky;top:-14px;background:var(--sheet);border-color:var(--line);font-weight:600;z-index:1}
+#shaderDiff details,#shaderSymbols details{font-size:13px;color:var(--quiet);margin:9px 0;overflow-wrap:anywhere}
+#shaderDiff summary,#shaderSymbols summary{cursor:pointer}
+#shaderSymbols input{width:100%;margin-top:8px;position:sticky;top:0;z-index:1}
+@media(max-width:760px){
+  #shaderDiff{padding:10px}
+  #shaderDiff .diffBody{grid-template-columns:1fr;gap:8px}
+  #shaderDiff .figures{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  #shaderDiff .largeMasks .figures{grid-template-columns:1fr}
+  #shaderDiff .colHeads{top:-10px}
+}
+#shaderPane{display:flex;min-height:0;max-height:68dvh}
+#shaderPane>pre{flex:1;min-width:0}
+#shaderSymbols{width:clamp(275px,27vw,326px);border-left:1px solid var(--line);overflow:auto;scrollbar-width:thin;padding:0 10px 12px}
+#shaderSymbols h4{margin:15px 8px 6px;color:var(--quiet);font-size:12.5px}
+#shaderSymbols button{width:100%;padding:9px 8px;gap:9px;text-align:left;justify-content:flex-start;white-space:normal}
+#shaderSymbols button.on{background:var(--wash);box-shadow:inset 3px 0 var(--accent)}
+#shaderSymbols img{width:36px;height:36px;object-fit:contain;background:var(--code);border-radius:4px}
+#shaderSymbols .label{flex:1;min-width:0;overflow-wrap:anywhere}
+#shaderSymbols b{font:600 13px/1.5 var(--mono);color:var(--ink)}
+#shaderSymbols small{display:block;color:var(--quiet);font-size:12px;line-height:1.5}
+#shaderSymbols .value{color:var(--copper)}
+#shaderSymbols .jump{color:var(--blue);font:12px var(--mono)}
+#shaderText mark{background:var(--accent);color:#131313;border-radius:3px}
+@media(max-width:730px){
+  #shaderPane{flex-direction:column-reverse}
+  #shaderSymbols{width:auto;max-height:23dvh;border:0;border-bottom:1px solid var(--line);flex:none}
+  #shaderPane>pre{flex:auto}
+}
+#shaderText{max-height:68dvh;min-height:0;overscroll-behavior:contain;scrollbar-width:auto}
+#shaderText .line:before{position:sticky;left:0;background:var(--code)}
+#shaderText .hit:before{background:var(--wash)}
+#shaderMessage{margin:0;padding:12px 16px;background:var(--soft);overflow-wrap:anywhere}
 #bindingArea{margin-top:18px;border-color:var(--line)}
 #bindingArea>summary{font-size:14px}
 #bindingArea[open]{padding-bottom:14px}
@@ -484,6 +553,8 @@ pre{background:var(--code);overflow:auto;max-height:380px;margin:0;font:13px/1.8
   #penKinds button{padding:4px 8px}
 }
 @media(max-width:505px){
+  #showHlsl{padding-inline:6px;font-size:12px}
+  .topbar:has(#showHlsl:not([hidden])) #miniSteps{display:none!important}
   #modes button{padding:5px 6px}
   .shorten{display:none}
   .topbar .flex,.actions{gap:2px}
@@ -579,6 +650,7 @@ pre{background:var(--code);overflow:auto;max-height:380px;margin:0;font:13px/1.8
   #flowNav button{padding-inline:6px}
   #flowDetails svg{display:none}
 }
+/*RDC_READER_CSS*/
 </style>
 </head>
 <body>
@@ -622,6 +694,7 @@ pre{background:var(--code);overflow:auto;max-height:380px;margin:0;font:13px/1.8
         <button id="showNav" data-icon="panel" title="展开目录与关联" aria-label="展开目录与关联"><span>目录</span></button>
         <span id="mode"></span><span id="fileAlt"></span>
         <nav class="flex" id="modes" aria-label="分析模式" hidden>
+          <button id="readMode" data-icon="layers" hidden>效果导览</button>
           <button id="quickMode" data-icon="layers"><span>概览</span></button>
           <button id="focus" data-icon="target"><span>圈选<span class="shorten">追踪</span></span></button>
           <button id="frame" data-icon="layers"><span><span class="shorten">阶段</span>详情</span></button>
@@ -634,10 +707,12 @@ pre{background:var(--code);overflow:auto;max-height:380px;margin:0;font:13px/1.8
           <button id="position" aria-label="打开阶段列表"></button>
           <button id="next" class="icon" data-icon="next" title="下一阶段" aria-label="下一阶段"></button>
         </div>
+        <button id="showHlsl" title="查看本次绘制的完整着色器" aria-haspopup="dialog" hidden>HLSL</button>
         <button id="gotoCode" title="定位关键代码" aria-label="定位关键代码" data-icon="code" hidden><span>关键代码</span></button>
         <button id="theme" class="icon"></button>
       </div>
     </header>
+    <section id="reader" aria-label="效果导览" hidden></section>
     <section id="guide" aria-labelledby="guideTitle" hidden>
       <div class="guideInner">
         <div class="guideHeading">
@@ -699,6 +774,7 @@ pre{background:var(--code);overflow:auto;max-height:380px;margin:0;font:13px/1.8
             </div>
           </div>
           <div id="previewList" hidden></div>
+          <div id="inputUse" hidden></div>
           <div class="flex" id="pens">
             <div class="segments" id="penKinds" role="group" aria-label="标记工具"></div>
             <span class="mono" id="coords"></span>
@@ -761,6 +837,22 @@ pre{background:var(--code);overflow:auto;max-height:380px;margin:0;font:13px/1.8
     </div>
   </main>
 </div>
+<dialog id="shaderDialog" aria-labelledby="shaderTitle">
+  <header class="flex between">
+    <div class="flex"><strong id="shaderTitle"></strong><div id="shaderTabs" class="flex" role="group" aria-label="着色阶段"></div></div>
+    <button id="shaderClose" autofocus>关闭</button>
+  </header>
+  <div class="flex between" id="shaderTools">
+    <span id="shaderInfo" class="sub"></span>
+    <div class="flex"><button id="shaderCompare" aria-controls="shaderDiff" hidden>绘制对比</button><button id="shaderMap" aria-controls="shaderSymbols">符号对照</button><button id="shaderCopy">复制全文</button><button id="shaderSave">保存文件</button></div>
+  </div>
+  <p id="shaderMessage" role="status" hidden></p>
+  <section id="shaderDiff" aria-label="同程序绘制对比" hidden></section>
+  <div id="shaderPane">
+    <pre id="shaderText" tabindex="0" aria-label="完整着色器代码"></pre>
+    <aside id="shaderSymbols" aria-label="本次绘制的符号对照" hidden></aside>
+  </div>
+</dialog>
 <div id="status" role="status" hidden></div>
 <script id="report" type="application/json">__RDC_DATA__</script>
 <script>__RDC_GRAPH__</script>
@@ -884,12 +976,12 @@ function fitBox(extent,w,h,pad=0){
   const [l,t,r,b]=extent,s=Math.min((w-pad*2)/Math.max(1,r-l),(h-pad*2)/Math.max(1,b-t));
   return {s,x:(w-s*(r+l))/2,y:(h-s*(t+b))/2};
 }
-async function renderMesh(n,v,rev){
+async function renderMesh(n,v,rev,canvas=$("meshCanvas")){
   const mesh=n.mesh, w=mesh.width||picture.width, h=mesh.height||picture.height;
-  const under=v.previous&&images[v.previous]?images[v.previous]:picture;
+  const under=v.previous&&images[v.previous]?images[v.previous]:images[v.key];
   const backdrop=under?await loadImage(under.rgb):null;
   if(rev!==revision)return;
-  const canvas=$("meshCanvas"), W=canvas.width, H=canvas.height, g=canvas.getContext("2d");
+  const W=canvas.width, H=canvas.height, g=canvas.getContext("2d");
   const [l,t,r,b]=meshExtent(mesh,!!v.flipY);
   const box=[Math.max(-w*.5,Math.min(0,l)),Math.max(-h*.5,Math.min(0,t)),Math.min(w*1.5,Math.max(w,r)),Math.min(h*1.5,Math.max(h,b))];
   const {x,y,s}=fitBox(box,W,H,Math.round(Math.min(W,H)*0.065));
@@ -911,6 +1003,7 @@ async function renderMesh(n,v,rev){
   g.strokeStyle="#fff3dc73";g.lineWidth=.72/s;g.stroke(path);
   g.lineWidth=2.6/s;g.strokeStyle="#f4f4f6";g.setLineDash([9/s,6/s]);g.strokeRect(0,0,w,h);
   g.restore();
+  if(canvas!==$("meshCanvas"))return;
   const outBottom=t>h?Math.round(t-h):0, outTop=b<0?Math.round(-b):0;
   $("meshCaption").textContent=outBottom>0?"画框下方 "+outBottom+" px":outTop>0?"画框上方 "+outTop+" px":"橙色为几何投影";
 }
@@ -1250,6 +1343,7 @@ function opDetails(op){
   if(op.name.includes("IndirectDispatchMesh(")){
     hint("这是 Mesh 指令。回放快照中的 CS 不能用作它的 Mesh Shader。");return box;
   }
+  if(op.shaderRefs)box.append(btn("查看完整 HLSL",()=>openShader(op)));
   if(!b){
     if(op.error)hint("本次回放没有返回此事件的绑定。");
     else if(op.type==="Draw"||op.type==="Dispatch")hint("尚未精查这个事件。");
@@ -1349,7 +1443,130 @@ function stageEvents(n,target){
   jump.onclick=()=>open(ops.findIndex(o=>o.eid===n.eid));
   if(target&&target!==n.eid)open(ops.findIndex(o=>o.eid===target));
 }
+function shaderLines(pre,lines,first,last){
+  const fragment=document.createDocumentFragment();
+  lines.forEach((text,i)=>{
+    const hit=i+1>=first&&i+1<=last;
+    const row=el("span",text||" ","line"+(hit?" hit":text.trimStart().startsWith("//")?" comment":""));
+    row.dataset.n=i+1;fragment.append(row);
+  });
+  pre.replaceChildren(fragment);
+}
+function shaderSymbols(op,program,pre){
+  const panel=$("shaderSymbols"),toggle=$("shaderMap");
+  const match=item=>item.stage===program?.stage&&item.sid===program?.sid;
+  const io=op.eid===node.eid&&program?.text?node.io:null;
+  const regs=io?(node.registers||[]).filter(match):[];
+  panel.replaceChildren();
+  if(io&&node.constantGaps?.length)panel.append(constantNotes(node));
+  const groups=[];
+  function group(title,entries){
+    if(!entries.length)return;
+    const heading=el("h4",title+" · "+entries.length),buttons=[];
+    groups.push({heading,buttons,title});panel.append(heading);
+    for(const item of entries){
+      const line=pre.children[item.line-1];
+      const b=btn("",()=>{
+        for(const prev of panel.querySelectorAll("button.on"))pressed(prev,false);
+        pressed(b,true);
+        for(const old of pre.querySelectorAll(".hit")){
+          old.classList.remove("hit");old.textContent=old.textContent;
+        }
+        line.classList.add("hit");
+        const text=line.textContent,token=item.reference||item.symbol;
+        const at=item.reference?text.indexOf(token):Array.from(text.matchAll(/\w+/g)).find(m=>m[0]===token)?.index;
+        if(at>=0)line.replaceChildren(text.slice(0,at),el("mark",token),text.slice(at+token.length));
+        (line.querySelector("mark")||line).scrollIntoView({block:"center",inline:"center"});
+      });
+      const label=el("span","","label"),title=el("b",item.binding);
+      if(item.value!=null){
+        title.append(el("span"," = "+item.value,"value"));
+        if(item.bits)b.title="0x"+item.bits+" · "+(item.auto?"按引用取值":"手动取样");
+      }
+      else title.append("  "+item.symbol);
+      label.append(title);
+      if(item.count)label.append(el("small","float4 × "+item.count));
+      if(item.rid){
+        const view=node.views?.find(v=>v.rid===item.rid&&v.role==="input");
+        if(view&&images[view.key])b.append(textureThumb(view));
+        const meta=item.value!=null?item.format+" · "+item.symbol:item.resourceName;
+        label.append(el("small",[short(item.rid),meta].filter(Boolean).join(" · ")));
+      }
+      if(item.inference)label.append(el("small","推断 · "+item.inference));
+      b.append(label,el("span","L"+item.line,"jump"));panel.append(b);buttons.push(b);
+    }
+  }
+  group("本次常量值",regs.filter(r=>r.value!=null));
+  const textures=[];
+  for(const [rid,input] of Object.entries(io?.inputs||{})){
+    for(const t of input.slots||[])if(t.symbol&&match(t))
+      textures.push({...t,rid,binding:t.binding.slice(t.stage.length+1)});
+  }
+  group("纹理绑定",textures);
+  group("常量缓冲区声明",regs.filter(r=>r.count));
+  if(regs.length+textures.length>12){
+    const search=el("input",""),empty=el("p","未找到匹配项","sub");
+    empty.hidden=true;panel.append(empty);
+    search.type="search";search.placeholder="筛选槽位、符号或用途";search.setAttribute("aria-label",search.placeholder);
+    search.oninput=()=>{
+      const q=search.value.trim().toLowerCase();
+      for(const {heading,buttons,title} of groups){
+        for(const b of buttons)b.hidden=!b.textContent.toLowerCase().includes(q);
+        const count=buttons.filter(b=>!b.hidden).length;
+        heading.hidden=!count;
+        heading.textContent=title+" · "+count+(q?" / "+buttons.length:"");
+      }
+      empty.hidden=groups.some(g=>!g.heading.hidden);
+    };
+    panel.prepend(search);
+  }
+  toggle.hidden=!panel.childElementCount;
+  const show=on=>{panel.hidden=!on;pressed(toggle,on)};
+  show(!toggle.hidden);panel.scrollTop=0;
+  toggle.onclick=()=>show(panel.hidden);
+}
+__RDC_FOCUS__
+__RDC_COMPARE__
+function openShader(op,stage,range){
+  const dialog=$("shaderDialog"),pre=$("shaderText"),tabs=$("shaderTabs"),msg=$("shaderMessage");
+  const list=op.shaderRefs.map(i=>data.shaderPrograms[i]);
+  const select=(program,highlight)=>{
+    for(const b of tabs.children)pressed(b,b.textContent===program.stage.toUpperCase());
+    const text=program?.text;
+    const lines=text?text.split("\n"):[];
+    const kind=program?.profile?"Ruri 反编译 · "+program.profile:"捕获源码";
+    $("shaderInfo").textContent=program?short(program.sid)+(text?" · "+kind+" · "+lines.length+" 行":""):"未取得着色阶段";
+    $("shaderCopy").hidden=$("shaderSave").hidden=pre.hidden=!text;
+    msg.hidden=!!text;
+    msg.textContent=!program?"没有可核对的着色器绑定。":text?"":
+      "已绑定 "+program.stage.toUpperCase()+"，但本次报告缺少完整代码。请补充该阶段的着色器回执及对应原稿。";
+    shaderLines(pre,lines,highlight?.[0],highlight?.[1]);
+    shaderSymbols(op,program,pre);
+    setupDrawCompare(op,program,list,select);
+    pre.scrollTop=pre.scrollLeft=0;
+    if(highlight)pre.querySelector(".hit")?.scrollIntoView({block:"center"});
+    $("shaderSave").onclick=()=>save(new Blob([text],{type:"text/plain;charset=utf-8"}),
+      "E"+op.eid+"-"+program.stage+(program.profile?".hlsl":".txt"));
+    $("shaderCopy").onclick=async()=>{
+      try{await navigator.clipboard.writeText(text);msg.textContent="已复制全文"}
+      catch{
+        const selection=window.getSelection(),r=document.createRange();
+        r.selectNodeContents(pre);selection.removeAllRanges();selection.addRange(r);
+        msg.textContent="全文已选中，请手动复制。";
+      }
+      msg.hidden=false;
+    };
+  };
+  $("shaderTitle").textContent=idLabel(op)+" · 着色器";
+  tabs.replaceChildren(...list.map(p=>btn(p.stage.toUpperCase(),()=>select(p))));
+  dialog.showModal();
+  select(list.find(p=>p.stage===stage)||list.find(p=>p.text)||list[0],range);
+}
+$("shaderClose").onclick=()=>$("shaderDialog").close();
 function codeBlocks(n) {
+  const op=n.ops?.find(o=>o.eid===n.eid);
+  $("showHlsl").hidden=!op?.shaderRefs;
+  $("showHlsl").onclick=()=>openShader(op);
   $("code").replaceChildren();$("gotoCode").hidden=!n.code.length;
   if(!n.code.length)return;
   $("code").append(el("h3","关键代码"));
@@ -1373,9 +1590,13 @@ function codeBlocks(n) {
     details.append(summary,bar,pre);
     if(human){
       const label=([a,b])=>"L"+a+(a===b?"":"–"+b);
+      const raw=op?.shaderRefs?.map(i=>data.shaderPrograms[i]).find(p=>p.stage===c.stage&&p.sid===c.sid&&p.profile&&p.text);
       for(const step of c.steps||[]){
         const row=el("div","","formula"),body=el("div",step.fact);
-        body.append(el("small","原稿 "+step.ranges.map(label).join("、")));
+        const refs=el("small","原稿 ");
+        if(raw)for(const span of step.ranges)refs.append(btn(label(span),()=>openShader(op,c.stage,span)));
+        else refs.append(step.ranges.map(label).join("、"));
+        body.append(refs);
         row.append(btn(label(step.span),()=>locateLines(step.span)),body);
         details.append(row);
       }
@@ -1428,7 +1649,8 @@ function ioDetail(n,rid,item){
   if(item.state==="written"||item.state==="unchanged"){
     const v=n.views?.find(v=>v.rid===rid&&v.change);
     if(v){
-      const counts=["RGB","A"].filter(c=>v.change.planes[c]).map(c=>c+" "+v.change.planes[c][1].toLocaleString());
+      const counts=(effectFocus.isDepth(n,v)?["R","G"]:["RGB","A"]).filter(c=>v.change.planes[c])
+        .map(c=>effectFocus.label(n,v,c)+" "+v.change.planes[c][1].toLocaleString());
       return "较 E"+(v.deltaFrom??v.before)+"，"+counts.join("、")+" 像素变化";
     }
   }
@@ -1513,6 +1735,7 @@ function choose(n,vi=0,target=null){
     if(drawer())sidebar(false,true);
   }
   $("chapterTitle").textContent=n.chapter?n.chapter+(eventRange(n)===idLabel(n)?"":"  ·  "+eventRange(n)):"";
+  reader.updateDetail(n);
   $("name").textContent=n.title;$("tag").textContent=idLabel(n);$("note").replaceChildren();
   for(const part of n.note.split(/(E(?:ID\s*)?\d+)/g)){
     const target=/^E(?:ID\s*)?(\d+)$/.exec(part);
@@ -1545,6 +1768,7 @@ function choose(n,vi=0,target=null){
   }
   if(quick)eventList(n,target);
   codeBlocks(n);
+  if(data===reader.report)reader.sharedReadings(n);
   viewStrip(n.views||[]);
   $("media").hidden=!n.views?.length;
   $("toggleMark").hidden=$("media").hidden;
@@ -1553,7 +1777,7 @@ function choose(n,vi=0,target=null){
   if(!$("flowPane").hidden){
     $("gotoCode").hidden=true;
     flowGraph.draw();
-  }
+  }else flowGraph.label();
 }
 function textureThumb(v,source=images){
   const img=new Image();img.alt="";img.draggable=false;img.src=source[v.key].rgb;
@@ -1614,14 +1838,15 @@ function viewStrip(views){
     strip.setAttribute("role","group");strip.setAttribute("aria-label",label+"纹理");
     for(const v of group){
       const b=btn("",()=>{if(v!==view)selectView(v,true)});
-      const name=el("span",bindingName(v));
-      name.append(el("small",short(v.rid)));
+      const alias=materialName(node,v.rid);
+      const name=el("span",alias||bindingName(v));
+      name.append(el("small",(alias?bindingName(v)+" · ":"")+short(v.rid)));
       b.append(textureThumb(v),name);b.dataset.index=views.indexOf(v);
       const pic=images[v.key];
-      b.title=v.label+" · "+short(v.rid)+" · "+pic.width+" × "+pic.height+" · "+pic.fmt;
+      b.title=[node.materials?.[v.rid],v.label,short(v.rid),pic.width+" × "+pic.height,pic.fmt].filter(Boolean).join(" · ");
       const detail=ioDetail(node,v.rid,viewEvidence(node,v));
       if(detail)b.title+="\n"+detail;
-      b.setAttribute("aria-label",label+" · "+v.label+" · "+short(v.rid));
+      b.setAttribute("aria-label",[label,alias,v.label,short(v.rid)].filter(Boolean).join(" · "));
       strip.append(b);
     }
     strip.onkeydown=e=>{
@@ -1645,7 +1870,7 @@ function selectView(v,keepTools=false) {
   if(view)drafts.set(view,{strokes,channel});
   revision++;drawing=null;view=v;if(!v)return;
   picture=images[v.key];
-  $("viewName").textContent=v.label+" · "+short(v.rid);
+  $("viewName").textContent=[materialName(node,v.rid),v.label,short(v.rid)].filter(Boolean).join(" · ");
   $("viewCount").textContent=v.role==="input"?"输入":node.views.length>1?"输出":"";
   $("viewSize").textContent=picture.width+" × "+picture.height;
   for(const b of $("previewList").querySelectorAll(".viewStrip button")){
@@ -1664,7 +1889,7 @@ function selectView(v,keepTools=false) {
   const format=picture.fmt.split("_")[0];
   const components=/^D\d+S\d+$/.test(format)?"RG":/^(?:[RGBAX]\d+)+$/.test(format)?format.replace(/\d/g,""):"RGBA";
   marking=markingOnly||(keepTools&&marking&&picture.ms<=1);
-  comparing=false;channel=saved?.channel||"RGB";
+  comparing=false;channel=saved?.channel||effectFocus.channel(node,v);
   const hasMesh=!!node.mesh&&v.role!=="input";
   lookMode=v.change&&!isMatch(selection,node,v)?"delta":"all";
   $("delta").hidden=!v.change;
@@ -1687,8 +1912,10 @@ function selectView(v,keepTools=false) {
   $("compare").hidden=!v.previous;
   $("channels").replaceChildren();
   for(const ch of ["RGB","R","G","B","A"]){
-    const b=btn(ch,()=>{channel=ch;refresh()});b.dataset.channel=ch;
-    b.title={RGB:"合成颜色",R:"仅显示红色",G:"仅显示绿色",B:"仅显示蓝色",A:"透明度 · 黑为透明，白为不透明"}[ch];
+    const depth=effectFocus.isDepth(node,v);
+    if(depth&&["B","A"].includes(ch))continue;
+    const b=btn(effectFocus.label(node,v,ch),()=>{channel=ch;refresh()});b.dataset.channel=ch;
+    b.title=depth?b.textContent+" · "+ch:{RGB:"合成颜色",R:"仅显示红色",G:"仅显示绿色",B:"仅显示蓝色",A:"透明度 · 黑为透明，白为不透明"}[ch];
     b.disabled=ch!=="RGB"&&!components.includes(ch)||ch==="A"&&(!picture.alpha||v.previous&&!images[v.previous].alpha)
       ||!!v.change&&!v.change.planes[ch];
     if(b.disabled)b.title="纹理或当前导出不提供此通道";
@@ -1696,6 +1923,7 @@ function selectView(v,keepTools=false) {
     $("channels").append(b);
   }
   $("coords").textContent="";$("slider").value=500;refresh();
+  reader.inputUse(node,v);
 }
 async function loadImage(url) {
   const img=new Image();img.src=url;await img.decode();return img;
@@ -1732,12 +1960,12 @@ function refresh() {
   const mesh=lookMode==="mesh"&&!!node.mesh&&view.role!=="input"&&!comparing;
   const delta=lookMode==="delta"&&!!view.change&&!comparing;
   if(mesh)marking=false;
-  for(const b of $("channels").children)pressed(b,b.textContent===channel);
+  for(const b of $("channels").children)pressed(b,b.dataset.channel===channel);
   $("channels").hidden=mesh;
   $("gain").textContent="预览亮度 ×"+($("gain").classList.contains("on")?view.gain:1);
   const claim=viewEvidence(node,view);
   $("meaning").title=ioDetail(node,view.rid,claim);
-  $("meaning").textContent=[!delta&&!view.unwritten&&claim&&ioFact(claim),view.comparisonNote,view.channels?.[channel]].filter(Boolean).join(" · ");
+  $("meaning").textContent=[node.materials?.[view.rid],!delta&&!view.unwritten&&claim&&ioFact(claim),view.comparisonNote,view.channels?.[channel]].filter(Boolean).join(" · ");
   pressed($("delta"),delta);pressed($("meshMode"),mesh);pressed($("cumulative"),!delta&&!mesh);
   $("stage").classList.toggle("isolated",delta);
   $("base").hidden=mesh;
@@ -1745,7 +1973,7 @@ function refresh() {
   $("noChange").hidden=!delta||marking||!!view.change.planes[channel][1];
   if(delta){
     const count=view.change.planes[channel][1].toLocaleString();
-    $("meaning").textContent=["较 E"+(view.deltaFrom??view.before)+" · "+channel+" 变化 "+count+" 像素",$("meaning").textContent].filter(Boolean).join(" · ");
+    $("meaning").textContent=["较 E"+(view.deltaFrom??view.before)+" · "+effectFocus.label(node,view,channel)+" 变化 "+count+" 像素",$("meaning").textContent].filter(Boolean).join(" · ");
   }else if(mesh){
     const [l,t,r,b]=meshExtent(node.mesh,!!view.flipY).map(Math.round);
     const triInfo=node.mesh.triangles.toLocaleString()+" 三角形";
@@ -1879,7 +2107,7 @@ function locationMark({tool,points}){
 }
 $("copy").onclick=()=>{
   const mesh=lookMode==="mesh"&&!!node.mesh&&view.role!=="input"&&!comparing;
-  const lines=[[data.capture.name,idLabel(node),view.label,view.rid,mesh?"几何投影":channel,picture.width+"×"+picture.height].join(" · ")];
+  const lines=[[data.capture.name,idLabel(node),view.label,view.rid,mesh?"几何投影":effectFocus.label(node,view,channel),picture.width+"×"+picture.height].join(" · ")];
   if(comparing)lines.push("对比 EID "+view.before+" → "+node.eid);
   else if(mesh){
     const [l,t,r,b]=meshExtent(node.mesh,!!view.flipY).map(Math.round);
@@ -1915,6 +2143,7 @@ if(frameReport?.nodes.every(n=>n.chapter)){
   }
 }
 const hasGuide=chapters.size>1;
+__RDC_READER__
 function buildGuide(){
   $("guideFile").textContent=frameReport.capture.name;
   $("guideTitle").textContent=frameReport.title;
@@ -1949,6 +2178,7 @@ function showGuide(){
   for(const id of ["quickMode","focus","frame"])pressed($(id),id==="quickMode");
 }
 function showOverview(show){
+  reader.hide();
   if(!$("guide").hidden){
     document.body.classList.remove("guided");
     $("guide").hidden=true;
@@ -1974,7 +2204,9 @@ function activate(report,stage=null,target=null){
   document.body.classList.toggle("frame",data.mode==="frame");
   if(data.firstLook)$("flowHint").replaceChildren(el("span","本次绑定 · 主图为累计结果","bound"));
   else $("flowHint").replaceChildren(...fullLegend);
-  if(data.mode==="frame"||data.firstLook)$("sources").before($("stageIntro"));else $("analysis").prepend($("stageIntro"));
+  const lead=data.mode==="frame"||data.firstLook||data===reader.report;
+  document.body.classList.toggle("hasReader",data===reader.report);
+  if(lead)$("sources").before($("stageIntro"));else $("analysis").prepend($("stageIntro"));
   $("pickEvents").hidden=$("quickJumps").hidden=!quick;
   showOverview(false);
   $("status").hidden=true;$("eid").value=target||"";
@@ -2004,7 +2236,7 @@ $("frame").hidden=!frameReport;
 $("flowMode").hidden=markingOnly||quick&&!frameReport;
 $("focus").hidden=reports.focus.mode!=="region";
 if(reports.focus.firstLook)$("focus").querySelector("span").textContent="速览";
-$("focus").onclick=()=>activate(reports.focus);
+$("focus").onclick=()=>!$("reader").hidden?reader.detail():activate(reports.focus);
 $("frame").onclick=()=>activate(frameReport);
 $("quickMode").onclick=hasGuide?showGuide:()=>activate(reports.quick||reports.focus);
 $("prev").onclick=()=>choose(nodes[nodes.indexOf(node)-1]);
@@ -2014,6 +2246,7 @@ setTheme(matchMedia("(prefers-color-scheme: dark)").matches);
 // Don't build a hidden event list and decode the default event's textures on the guide.
 if(hasGuide&&!frameReport.selection)showGuide();
 else activate(frameReport?.selection?frameReport:reports.quick||reports.focus);
+if(reader.report&&data===reader.report&&!selection&&!frameReport)reader.home();
 </script>
 </template>
 </body>

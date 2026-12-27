@@ -133,7 +133,7 @@ async def shaders(args, path, folder):
 
 
 def programs_from(path, receipt):
-    """Load local reference text only; neither paths nor receipt-supplied text enter the report."""
+    """Only load verified local files, never source text supplied inline in a receipt."""
     base = path.resolve().parent
     programs, files = {}, {}
     for item in receipt["shaders"]:
@@ -165,6 +165,51 @@ def programs_from(path, receipt):
             raise ValueError(f"E{eid}:{stage}: HLSL conflicts with shader receipt")
         program["_source"] = lines
     return programs
+
+
+def attach_programs(spec, programs):
+    """Pool complete source once per stage/SID. Keep bindings and readings event-local."""
+    sources, by_event = {}, {}
+    for (eid, stage), program in programs.items():
+        sid = program["sid"]
+        by_event.setdefault(eid, {})[stage] = sid
+        if not program.get("_source"):
+            continue
+        key = (stage, sid)
+        old = sources.get(key)
+        if old and old["_source"] != program["_source"]:
+            raise ValueError(f"E{eid}:{stage}: conflicting sources for {sid}; select matching receipts")
+        sources[key] = program
+
+    pool, indices = [], {}
+    for node in spec["nodes"]:
+        for op in node["ops"]:
+            if op["type"] not in ("Draw", "Dispatch") or "IndirectDispatchMesh(" in op["name"]:
+                continue
+            eid = op["eid"]
+            bound = op.get("bound", {}).get("shaders")
+            received = by_event.get(eid, {})
+            if bound is not None:
+                for stage, sid in received.items():
+                    if bound.get(stage) != sid:
+                        raise ValueError(f"E{eid}:{stage}: shader receipt conflicts with bound program")
+            elif not received and eid != node["eid"]:
+                continue  # Uninspected event in a range, not a preview anchor.
+            refs = op["shaderRefs"] = []
+            for stage in STAGES:
+                sid = (bound if bound is not None else received).get(stage)
+                if not sid:
+                    continue
+                key = (stage, sid)
+                if key not in indices:
+                    entry = dict(stage=stage, sid=sid)
+                    source = sources.get(key)
+                    if source:
+                        entry.update(profile=source.get("profile"), text="\n".join(source["_source"]))
+                    indices[key] = len(pool)
+                    pool.append(entry)
+                refs.append(indices[key])
+    spec["shaderPrograms"] = pool
 
 
 def shader_digest(programs):
