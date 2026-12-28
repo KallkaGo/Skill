@@ -55,46 +55,6 @@ async def shaders(args, path, folder):
     folder.mkdir()
     if cache is not None:
         cache.recovery.produced.append(folder)
-    async with connect(path, args.window_id, cache=cache) as query:
-        can_export = False
-        if cache is not None:
-            requests = [dict(event_id=e) for e in dict.fromkeys(e for e, _ in programs)]
-            async for request, item in read_many(query, "get_bindings", requests):
-                eid = request["event_id"]
-                bound[eid] = binding_summary(unwrap(item), eid)["shaders"]
-        for eid, stage in programs:
-            # A shader may serve many events. Share only the program, never its bindings.
-            if cache is not None:
-                sid = bound[eid].get(stage)
-                if not sid:
-                    raise FusionError(f"No bound shader for E{eid}:{stage}")
-                programs[eid, stage] = sid
-                if (stage, sid) in records:
-                    continue
-                saved = cache.get("reconstruction", dict(stage=stage, sid=sid, tools=versions))
-                if saved is not None:
-                    if (not valid_program(saved, stage) or saved["sid"] != sid
-                            or not isinstance(saved.get("hlsl"), str) or not saved["hlsl"].strip()
-                            or len(saved["hlsl"].splitlines()) != saved["lines"]):
-                        raise ValueError(f"E{eid}:{stage}: inconsistent cached reconstruction")
-                    records[stage, sid] = saved
-                    continue
-            if not can_export:
-                listing = unwrap(await query("list_backend_tools"))
-                if not any(t["name"] == "export_shader_raw_bytes" for t in listing["tools"]):
-                    raise FusionError("This Fusion GUI cannot export shader bytecode")
-                can_export = True
-            dest = folder / f"E{eid}-{stage}.bin"
-            raw = unwrap(await query("call_backend_tool", tool_name="export_shader_raw_bytes",
-                                     arguments=dict(eid=eid, stage=stage, dest=str(dest))))
-            if "result" in raw:
-                raw = unwrap(raw["result"])
-            if (raw["eid"] != eid or raw["stage"] != stage or not dest.samefile(raw["dest"])
-                    or raw["byte_count"] != dest.stat().st_size
-                    or (cache is not None and raw["shader"]["sid"] != programs[eid, stage])):
-                raise FusionError(f"Wrong shader export for E{eid}:{stage}")
-            programs[eid, stage] = raw["shader"]["sid"]
-            records[stage, raw["shader"]["sid"]] = None
 
     def reconstruct(eid, stage, sid):
         dest = folder / f"E{eid}-{stage}"
@@ -114,9 +74,49 @@ async def shaders(args, path, folder):
     # Only independent local processes run concurrently. Consume results and cache in target order.
     entries, jobs = [], {}
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for (eid, stage), sid in programs.items():
-            if records[stage, sid] is None and (stage, sid) not in jobs:
-                jobs[stage, sid] = pool.submit(reconstruct, eid, stage, sid)
+        async with connect(path, args.window_id, cache=cache) as query:
+            can_export = False
+            if cache is not None:
+                requests = [dict(event_id=e) for e in dict.fromkeys(e for e, _ in programs)]
+                async for request, item in read_many(query, "get_bindings", requests):
+                    eid = request["event_id"]
+                    bound[eid] = binding_summary(unwrap(item), eid)["shaders"]
+            for eid, stage in programs:
+                # A shader may serve many events. Share only the program, never its bindings.
+                if cache is not None:
+                    sid = bound[eid].get(stage)
+                    if not sid:
+                        raise FusionError(f"No bound shader for E{eid}:{stage}")
+                    programs[eid, stage] = sid
+                    if (stage, sid) in records:
+                        continue
+                    saved = cache.get("reconstruction", dict(stage=stage, sid=sid, tools=versions))
+                    if saved is not None:
+                        if (not valid_program(saved, stage) or saved["sid"] != sid
+                                or not isinstance(saved.get("hlsl"), str) or not saved["hlsl"].strip()
+                                or len(saved["hlsl"].splitlines()) != saved["lines"]):
+                            raise ValueError(f"E{eid}:{stage}: inconsistent cached reconstruction")
+                        records[stage, sid] = saved
+                        continue
+                if not can_export:
+                    listing = unwrap(await query("list_backend_tools"))
+                    if not any(t["name"] == "export_shader_raw_bytes" for t in listing["tools"]):
+                        raise FusionError("This Fusion GUI cannot export shader bytecode")
+                    can_export = True
+                dest = folder / f"E{eid}-{stage}.bin"
+                raw = unwrap(await query("call_backend_tool", tool_name="export_shader_raw_bytes",
+                                         arguments=dict(eid=eid, stage=stage, dest=str(dest))))
+                if "result" in raw:
+                    raw = unwrap(raw["result"])
+                if (raw["eid"] != eid or raw["stage"] != stage or not dest.samefile(raw["dest"])
+                        or raw["byte_count"] != dest.stat().st_size
+                        or (cache is not None and raw["shader"]["sid"] != programs[eid, stage])):
+                    raise FusionError(f"Wrong shader export for E{eid}:{stage}")
+                programs[eid, stage] = sid = raw["shader"]["sid"]
+                if (stage, sid) not in jobs:
+                    jobs[stage, sid] = pool.submit(reconstruct, eid, stage, sid)
+                    records[stage, sid] = None
+
         for (eid, stage), sid in programs.items():
             source = folder / f"E{eid}-{stage}" / "shader.raw.hlsl"
             record = records[stage, sid]

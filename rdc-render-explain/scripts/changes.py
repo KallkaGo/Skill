@@ -1,5 +1,6 @@
 """Build per-channel change masks without reading back a sandboxed HTML canvas."""
 import re
+import secrets
 from contextlib import asynccontextmanager
 import struct
 
@@ -13,12 +14,13 @@ class UnsupportedComparison(ValueError):
 def preview_surface(header, length, size, code):
     """Unambiguous single-plane DX10 export, with no gamma or alpha conversion."""
     width, height = size
-    if (length != 148 + width * height * 4 or len(header) != 148 or header[:4] != b"DDS "
+    row_bytes = width * (2 if code == 49 else 4)
+    if (length != 148 + row_bytes * height or len(header) != 148 or header[:4] != b"DDS "
             or header[84:88] != b"DX10" or struct.unpack_from("<I", header, 4)[0] != 124):
         return False
     h, w, pitch, depth, mips = struct.unpack_from("<5I", header, 12)
     fmt, dimension, flags, layers, alpha = struct.unpack_from("<5I", header, 128)
-    return ((w, h) == size and pitch == width * 4 and depth <= 1 and mips <= 1
+    return ((w, h) == size and pitch == row_bytes and depth <= 1 and mips <= 1
             and fmt == code and dimension == 3 and not flags & 4 and layers == 1 and alpha in (0, 1))
 
 
@@ -52,12 +54,14 @@ def byte_layout(code):
 
 
 @asynccontextmanager
-async def raw_plane(query, eid, rid, directory, size, sources, keep_code=None):
+async def raw_plane(query, eid, rid, directory, size, sources, keep_code=None, *, recent=None, after=False):
     path = sources.get((eid, rid))
+    if path is None and recent is not None:
+        path = recent.get((eid, rid))
     temporary = path is None
     try:
         if temporary:
-            path = directory / f"compare-{eid}-{len(sources)}.dds"
+            path = directory / f"compare-{eid}-{secrets.token_hex(6)}.dds"
             result = unwrap(await query("export_texture", event_id=eid, resource_id=rid, format="DDS",
                                         output_path=str(path), compute_hash=False))
             if not path.samefile(result["path"]) or result["rid"] != rid:
@@ -79,6 +83,10 @@ async def raw_plane(query, eid, rid, directory, size, sources, keep_code=None):
         # Only a successfully compared, unambiguous UNORM surface can double as a preview.
         if temporary and keep_code and preview_surface(header, path.stat().st_size, size, keep_code):
             sources[eid, rid] = path
+            temporary = False
+        elif temporary and after and recent is not None:
+            # Reuse as the next native 'before', never as a display-ready image.
+            recent[eid, rid] = path
             temporary = False
     finally:
         if temporary:
@@ -140,7 +148,14 @@ def packed_planes(before, after, size, stride, layout):
     return planes
 
 
-async def change_masks(query, directory, pic, previous, *, sources=None, encode=None, keep_code=None):
+def mask_alpha(image):
+    """Return an L plane from a binary palette PNG or a cached mask with explicit alpha."""
+    if image.mode == "P" and image.info.get("transparency") == 0:
+        return image.point([0] + [255] * 255, mode="L")
+    return image.getchannel("A")
+
+
+async def change_masks(query, directory, pic, previous, *, sources=None, encode=None, keep_code=None, recent=None):
     """Compare native stored channel bits; zero changes do not imply zero work."""
     from PIL import Image
 
@@ -149,8 +164,15 @@ async def change_masks(query, directory, pic, previous, *, sources=None, encode=
     size = pic["width"], pic["height"]
     if sources is None:
         sources = {}
-    async with (raw_plane(query, previous, pic["rid"], directory, size, sources, keep_code) as (a, step, layout),
-                raw_plane(query, pic["eid"], pic["rid"], directory, size, sources, keep_code) as (b, step_b, other)):
+    if recent is not None:
+        # Bound scratch space to the two actions being compared, including their MRTs.
+        for key in list(recent):
+            if key[0] not in (previous, pic["eid"]):
+                recent.pop(key).unlink()
+    async with (raw_plane(query, previous, pic["rid"], directory, size, sources, keep_code,
+                          recent=recent) as (a, step, layout),
+                raw_plane(query, pic["eid"], pic["rid"], directory, size, sources, keep_code,
+                          recent=recent, after=True) as (b, step_b, other)):
         if (step, layout) != (step_b, other):
             raise ValueError("Comparison formats differ")
         planes = packed_planes(a, b, size, step, layout)
@@ -162,12 +184,16 @@ async def change_masks(query, directory, pic, previous, *, sources=None, encode=
             continue
         bits = bytes(packed)
         if bits not in encoded:
-            mask = Image.frombytes("1", size, bits).convert("L")
-            count = mask.histogram()[255]
-            matte = Image.merge("LA", (Image.new("L", size), mask))
+            # Pillow's mode 1 row encoder zero-pads the last byte of each row.
+            count = int.from_bytes(bits, "little").bit_count()
             if encode is None:
-                yield ch, count, matte
+                mask = Image.frombytes("1", size, bits).convert("L")
+                yield ch, count, Image.merge("LA", (Image.new("L", size), mask))
                 continue
-            encoded[bits] = (count, encode(matte))
-            del mask, matte
+            # Both palette entries are black; only index 0 is transparent.
+            mask = Image.frombytes("P", size, bits, "raw", "P;1")
+            mask.putpalette(bytes(6))
+            mask.info["transparency"] = 0
+            encoded[bits] = (count, encode(mask))
+            del mask
         yield ch, *encoded[bits]

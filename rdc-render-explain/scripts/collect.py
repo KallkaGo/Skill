@@ -4,7 +4,7 @@ import io
 from bisect import bisect_left
 from collections import defaultdict
 
-from changes import UnsupportedComparison
+from changes import UnsupportedComparison, mask_alpha
 from contributions import frame_input, known_outputs, requested_sources
 from draw_io import shader_inputs, witnesses
 from fusion import (FusionError, SessionFailure, actions, check_view, replay_epoch, samples,
@@ -135,7 +135,7 @@ def _changed_point(mask):
     from PIL import Image
 
     with Image.open(io.BytesIO(base64.b64decode(mask.split(",", 1)[1])), formats=["PNG"]) as image:
-        plane = image.getchannel("A")
+        plane = mask_alpha(image)
     left, top, right, bottom = plane.getbbox()
     for y in ((top+bottom)//2, top):
         line = plane.crop((left, y, right, y+1)).tobytes()

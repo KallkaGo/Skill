@@ -88,7 +88,8 @@ def compact_images(data):
                 if channel == "alpha" and image.size == (1, 1):
                     continue
                 image.thumbnail((limit, limit), Image.Resampling.LANCZOS)
-                pic[channel] = encoded(image, fmt="webp" if is_webp else "png")
+                plane = image.getchannel("R") if is_webp and channel == "alpha" else image
+                pic[channel] = encoded(plane, fmt="webp" if is_webp else "png")
                 if channel == "rgb":
                     pic.update(previewWidth=image.width, previewHeight=image.height)
 

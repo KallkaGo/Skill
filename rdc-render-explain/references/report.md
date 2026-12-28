@@ -113,12 +113,12 @@ python -B -X utf8 "<工具>" report "<场景.rdc>" "<输出>/frame.recipe.json" 
 改文案、顺序或图解时，沿用同一任务目录或传相同的 `--cache-dir`。`cache.reused.report_png` 是复用的 RGB / Alpha 预览组数，`change_masks` 是复用的原生差分组数，`reused_unwritten` 是因 MRT 未写入而跨事件复用的附件数。缩略尺寸或编码改变只重做相应预览；比较的 EID 对改变会重算掩码。
 
 - 只交付 HTML 时可用 `--media none`，不留媒体目录。默认 `--media shared` 按捕获共享 `.rdc-media/`，预览命中时跳过原图导出。需要每份报告独立保存 Fusion 原始导出文件时传 `--media full`。任务缓存不随报告分发，`--no-cache` 可禁用 SQLite 读写。
-- `none` 和 `shared` 下，已为差分取得的单层、单 mip、单采样 RGBA8 / BGRA8 纹理，若 DDS 确认为紧密排列的 UNORM，直接用原生像素生成预览；共享目录按需无损编码 PNG。浮点、压缩、打包、sRGB、深度或布局不符时不做这个转换。没有要求差分的普通输入不为此多导出 DDS。差分始终比较原生通道位。
+- `none` 和 `shared` 下，已为差分取得的单层、单 mip、单采样 RG8 / RGBA8 / BGRA8 纹理，若 DDS 确认为紧密排列的 UNORM，直接用原生像素生成预览；共享目录按需无损编码 PNG。浮点、压缩、打包、sRGB、深度或布局不符时不做这个转换。没有要求差分的普通输入不为此多导出 DDS。差分始终比较原生通道位。
 
 两种报告均可重复传 `--details` 合入同一捕获的 inspect 回执。指定效果优先用 `region`：每个关键 EID 单独一个节点，交错绘制分列节点，别扩大 range 凑连续区间。局部只核对指定事件，不计全帧缺失。整帧 `frame` 才统计全帧动作范围。
 
 - 精查锚点按实际槽位补齐同次 MRT（次要颜色槽 `slot > 0` 与非深度专用绘制的深度默认缩略至 960px，只读深度默认 512px；配方显式配置 `isolate`、`thumb` 或标记视图时保留原尺寸）。当绑定证据（`write_mask == 0` 或 PS 输出签名不含对应 `SV_TargetN` 且未绑作 UAV）证明某 MRT 槽位本次未写入时，仍保留同组展示并标注 `未写入` / `未输出`；若连续动作覆盖或完整资源时间线证明前一次快照到当前事件之间无任何介入写入，则直接复用前序快照并跳过重复导出。单层单采样 2D SRV 预览最长边 512，块压缩/4×4 纯只读静态纹理跨 EID 自动去重复用，UAV 展示执行后状态。数组、立方体和体积纹理保留绑定；显式看第 0 层时标明层。
-- 离线报告默认使用 WebP 预览（`--image-format webp`，可切 `--image-format png` 强制无损；原图归档由 `--media {shared,full,none}` 控制，默认 `shared`），常数 Alpha 自动压缩为 1×1 PNG，单文件 HTML 内置 `rdcTextures` 纹理去重池，且导出阶段按 EID 升序流水线并行编码。
+- 单文件 HTML 默认用 WebP 预览，Alpha 独立保存为 PNG 或更小的无损 WebP，常数 Alpha 只占 1×1 PNG。需要逐像素无损的 RGB 时选 `--image-format png`。变化蒙版用 1 位索引 PNG，完全相同的图像只嵌入一次。用回执的 `html_bytes` 查看成品大小；`--media none` 省的是外部归档，不会降低内嵌预览的画质或缩小 HTML。
 - 对 `Draw` 锚点默认自动导出 Post-VS 几何投影（`--no-mesh` 可跳过），打包为紧凑的 `uint16` 网格叠加层；在页面顶部显示「本次变化 | 几何投影 | 累计结果」三段切换，橙色高亮本次绘制的 VS 后投影三角形及虚线 RT 边界。
 - 自动补查不把候选事件扩成新节点。不开自动补查而手动导入时，`--follow` 或 `--upstream` 指定的入口 EID 须有独立锚点。`boundaries` 示例：`{"ResourceId::40":"本问题只解释叠加量，底图作为给定输入。" }`。停止理由不证明资源来自帧外。
 - 要看一次调用实际改变的位置，在输出视图填 `"before":47,"isolate":true`，数字换成实测的上一条动作 EID，不是简单减一。先确认该时刻内容已定义且为同一子资源。脚本核对中间无其他动作，用两次原尺寸 DX10 DDS 的通道存储位生成掩码，HTML 在变化处显示执行后的颜色。只对选中的单层、单采样、未压缩 2D 输出启用，需要带 `DdsImagePlugin.DXGI_FORMAT` 的 Pillow。不支持的格式、缩略图或跨多事件比较只用 `before` 看滑块。未变不代表未执行；同一个目标既读又写时用输出的 before，不能将执行后的图标成输入。

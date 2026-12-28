@@ -24,7 +24,7 @@ description: 用 rdc_fusion 只读分析 RenderDoc 的 .rdc。用户要看帧流
 从收到明确分析任务时计时，包括定位、取证、解读、生成和检查。以能打开、能回答用户问题的**完整 HTML** 为准，不用速览或单条命令的耗时代替。只问概览、数值或单次绑定时直接回答，不走完整流程。
 
 1. **先定位，立即开始慢操作。** 解释一个对象或效果且需要多次绘制、差分、算法时，走[多绘制精查](references/study.md)。未知 EID 用 `scan --locate -o "<输出>/locate.json"` 看同名 TXT；已有事件则跳过。尽量在前 45 秒启动一次 `study`，让取证、贴图和网格导出在写解读时继续。它是分析底稿，不是交付物。
-2. **不要等导出结束才解读。** 先看同名前缀的 `.bindings.txt`、`.hlsl.txt` 和关键 HLSL 原稿，写各次 Draw 的算法、作用与差异。复杂算法多且已获并行协作许可时，按[独立程序分工](references/study.md#并行解读不同程序)，只共享本轮底稿，不并发回放。再用 `.deltas.txt`、`.pixels.txt` 核对位置、命中与对照，检查 `.sheet.png`，补查影响结论的缺口。阅读版用 [parts 简写](references/shader.md#一段计算对应哪些行)，引文由程序核对展开。
+2. **导出时就开始写。** 把同名前缀的 `.draft.json` 另存为 `notes.json`，事件号和抓帧信息已填好。对照 `.bindings.txt`、`.hlsl.txt` 和原稿写算法；用 `.regions.png` 提前定位画面变化，再用 `.deltas.txt`、`.pixels.txt` 和 `.sheet.png` 核对实际作用。复杂算法多且已获并行协作许可时，按[独立程序分工](references/study.md#并行解读不同程序)，只共享本轮底稿，不并发回放。阅读版用 [parts 简写](references/shader.md#一段计算对应哪些行)，引文由程序核对展开。
 3. **一次成稿。** 在同一目录写[最小配方](references/report.md#普通报告用最小配方)，用 `report … --study "<输出>/study.json" --media none` 生成正式 HTML。**每个精查 Draw 都要能打开完整 HLSL**，不论是否有人工解读。DXBC/DXIL 用已配置的 Ruri 跑 `study`，默认不限制阶段。单次绘制或已有零散回执用 [shaders + report --auto-io --shaders](references/report.md#逐笔提供完整着色器)。概览和速览不额外反编译。
 4. **留出最后 30 秒验收。** 检查回执，[打开成稿](references/study.md#打开成稿验收) 核对主图、关键变化、几何、依据和阅读版。复用 Shader 时用 [HLSL → 绘制对比](references/shader.md#绘制对比) 找出变化的常量、纹理和管线状态，再对照每笔绘制的变化区域。`study` 默认按静态引用取值；检查 `constant_gaps`，缺值不算相同。进度落后时先停与结论无关的扩展，按 `phase_ms` 和 `cache.wait_ms` 排查，沿用已取得的有效证据。
 
@@ -56,7 +56,7 @@ description: 用 rdc_fusion 只读分析 RenderDoc 的 .rdc。用户要看帧流
 
 执行命令前，将本文和参考示例中的 `<输出>` 换成该目录的绝对路径。HTML、JSON、配方、Shader、预览及任务缓存都放在这里。重跑用新文件名，不覆盖旧结果。
 
-**多轮追问**：同一任务用同一输出目录和不同文件名。精查自动复用该目录的 `.rdc-cache.sqlite`，跨输出目录时传同一 `--cache-dir`。只用自己生成的本地缓存，不随报告分发。用 `--no-cache` 跳过读写；换回放环境、工具配置或怀疑结果过期时用新目录。回执看 `cache.requests`（本次查询调用）、`cache.reused` 和 `elapsed_ms`。快速概览不建缓存。
+**多轮追问**：同一任务用同一输出目录和不同文件名。精查自动复用该目录的 `.rdc-cache.sqlite`，跨输出目录时传同一 `--cache-dir`。只用自己生成的本地缓存，不随报告分发。用 `--no-cache` 跳过读写；换回放环境、工具配置或怀疑结果过期时用新目录。回执看 `cache.requests`（本次查询调用）、`cache.reused`、`elapsed_ms` 和单文件大小 `html_bytes`。快速概览不建缓存。
 
 **多事件精查**：`inspect --eids 120 145 160 --brief` 按标记、着色器和输出目标列出最多 8 组候选；`omitted` 是未展示组数，完整 JSON 不变。分组不代表输入相同。精查合查绑定和纹理，旧桥接只补缺项；普通 `scan` 不增加工作。
 

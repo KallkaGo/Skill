@@ -287,6 +287,12 @@ def encoded(image, *, fmt="png"):
         image.save(out, format="WEBP", quality=88, method=1)
         return "data:image/webp;base64," + base64.b64encode(out.getbuffer()).decode("ascii")
     image.save(out, format="PNG", compress_level=3 if image.mode == "RGB" else 6)
+    if fmt == "webp" and image.mode == "L" and out.tell() > 256:
+        # Alpha is an independent data plane, never a lossy colour preview.
+        lossless = io.BytesIO()
+        image.save(lossless, format="WEBP", lossless=True, quality=20, method=1)
+        if lossless.tell() < out.tell():
+            return "data:image/webp;base64," + base64.b64encode(lossless.getbuffer()).decode("ascii")
     return "data:image/png;base64," + base64.b64encode(out.getbuffer()).decode("ascii")
 
 
@@ -297,7 +303,8 @@ UINT_FORMATS = {"R8_UINT": (62, 1, 1), "R8G8_UINT": (50, 2, 1), "R8G8B8A8_UINT":
 
 # For these single-surface layouts only, native UNORM bytes already are the
 # preview channels. Require the actual DXGI code even for a typeless resource.
-UNORM_PREVIEWS = {"R8G8B8A8_UNORM": (28, "RGBA"), "R8G8B8A8_TYPELESS": (28, "RGBA"),
+UNORM_PREVIEWS = {"R8G8_UNORM": (49, "RG"), "R8G8_TYPELESS": (49, "RG"),
+                  "R8G8B8A8_UNORM": (28, "RGBA"), "R8G8B8A8_TYPELESS": (28, "RGBA"),
                   "B8G8R8A8_UNORM": (87, "BGRA"), "B8G8R8A8_TYPELESS": (87, "BGRA")}
 
 
@@ -364,7 +371,7 @@ def pack_picture(image, info, eid, rid, thumb=None, *, image_format="png"):
         if lo == hi:
             alpha = Image.new("L", (1, 1), lo)
     rgb_url = encoded(rgb, fmt=image_format) if image_format != "png" else encoded(rgb)
-    alpha_url = encoded(alpha) if alpha is not None else None
+    alpha_url = encoded(alpha, fmt=image_format) if alpha is not None else None
     return dict(pic, rgb=rgb_url, alpha=alpha_url)
 
 
@@ -405,11 +412,15 @@ def open_source(path, info):
     if info["format"] in UINT_FORMATS:
         return uint_image(path, info)
     # The native comparison has validated dimensions, pitch, format and payload.
+    mode = UNORM_PREVIEWS[info["format"]][1]
+    size = info["width"], info["height"]
     with path.open("rb") as f:
         f.seek(148)
-        data = f.read(info["width"] * info["height"] * 4)
-    mode = UNORM_PREVIEWS[info["format"]][1]
-    return Image.frombuffer("RGBA", (info["width"], info["height"]), data, "raw", mode, 0, 1)
+        data = f.read(size[0] * size[1] * len(mode))
+    if mode == "RG":
+        return Image.merge("RGBA", (Image.frombytes("L", size, data[::2]), Image.frombytes("L", size, data[1::2]),
+                                    Image.new("L", size, 0), Image.new("L", size, 255)))
+    return Image.frombuffer("RGBA", size, data, "raw", mode, 0, 1)
 
 
 def encode_source(path, info, event, rid, thumb, image_format, shared_png):
@@ -508,15 +519,17 @@ def picture_sizes(nodes, selection):
     return sizes
 
 
-async def comparison(query, directory, pic, previous, dds, masks, cache, *, keep_code=None):
+async def comparison(query, directory, pic, previous, dds, masks, cache, *, keep_code=None, recent=None):
     from PIL import __version__ as pillow
 
-    key = [1, pillow, previous, pic["eid"], pic["rid"], pic["fmt"], pic["width"], pic["height"], pic["ms"]]
+    key = [2, pillow, previous, pic["eid"], pic["rid"], pic["fmt"], pic["width"], pic["height"], pic["ms"]]
     record = cache.get("change_masks", key) if cache else None
+    if cache and record is None:
+        record = cache.get("change_masks", [1, *key[1:]])  # Legacy LA masks need no replay.
     if record is None:
         local, planes = {}, {}
         async for channel, count, url in change_masks(query, directory, pic, previous, sources=dds,
-                                                       encode=encoded, keep_code=keep_code):
+                                                       encode=encoded, keep_code=keep_code, recent=recent):
             planes[channel] = [local.setdefault(url, len(local)) if url else -1, count]
         record = dict(planes=planes, masks=list(local))
         if cache:
@@ -682,13 +695,19 @@ async def _build(query, spec, output, selection, index, programs, details, trace
         phase("prepare")
     proposals = None
     masks, infos, dds, changes = {}, {}, {}, {}
+    recent = {}
     traces = {} if traces is None else dict(traces)
     covered_ranges = _merge_ranges(raw_ranges)
     async def compare(eid, rid, previous, info):
+        pair = f"{previous}/{rid}", f"{eid}/{rid}"
+        if pair in changes:
+            return changes[pair]
         pic = dict(eid=eid, rid=rid, width=info["width"], height=info["height"],
                    fmt=info["format"], ms=info.get("ms_samples", 1))
         code = preview_code(info) if media_mode != "full" else None
-        return await comparison(query, scratch, pic, previous, dds, masks, cache, keep_code=code)
+        changes[pair] = await comparison(query, scratch, pic, previous, dds, masks, cache,
+                                         keep_code=code, recent=recent)
+        return changes[pair]
 
     if constant_samples is None:
         constant_samples = {}
@@ -834,10 +853,31 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 if eid not in snaps:
                     snaps.append(eid)
 
+    # For explicit isolation, compare the eligible surfaces before scheduling
+    # the images. This also shares a single native copy between adjacent draws.
+    if media_mode != "full":
+        for n in spec["nodes"]:
+            for v in n.get("views", ()):
+                if not v.get("isolate") or not (all_deltas or preview_code(infos[v["rid"]])):
+                    continue
+                pair = v["previous"], v["key"]
+                if pair not in changes:
+                    try:
+                        await compare(n["eid"], v["rid"], v["before"], infos[v["rid"]])
+                    except UnsupportedComparison:
+                        changes[pair] = None
+
     # Sort by EID ascending so RenderDoc replays forward instead of jumping backward.
     aliases = {}
     if all_deltas and media_mode == "none":
         aliases = await same_inputs(query, spec, sizes, written_rids, cache)
+        # A complete native comparison with no changed bits proves two identical
+        # previews even for formats that cannot be converted directly from DDS.
+        if not selection:
+            for (before, after), change in changes.items():
+                if (change and before in sizes and after in sizes and sizes[before] == sizes[after]
+                        and change["planes"] and not any(n for _, n in change["planes"].values())):
+                    aliases[after] = aliases.get(before, before)
         planned = [item for item in planned if item[2] not in aliases]
     # Preserve the budget for proving shared input versions before optional constant reads.
     if read_constants and programs:
@@ -850,19 +890,6 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     planned.sort(key=lambda item: item[0])
 
     images = {}
-    # For explicit isolation, compare the eligible surfaces before scheduling
-    # the images. This also shares a single native copy between adjacent draws.
-    if media_mode != "full":
-        for n in spec["nodes"]:
-            for v in n.get("views", ()):
-                if not v.get("isolate") or not preview_code(infos[v["rid"]]):
-                    continue
-                pair = v["previous"], v["key"]
-                if pair not in changes:
-                    try:
-                        changes[pair] = await compare(n["eid"], v["rid"], v["before"], infos[v["rid"]])
-                    except UnsupportedComparison:
-                        changes[pair] = None
     mesh_eids = set()
     if include_mesh and spec["mode"] in ("frame", "region"):
         for n in spec["nodes"]:
@@ -937,6 +964,8 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 images[key] = pic
 
     for key, origin in aliases.items():
+        while origin in aliases:
+            origin = aliases[origin]
         src = images[origin]
         images[key] = dict(src, eid=int(key.split("/", 1)[0]), sourceEid=src["eid"])
 
@@ -954,7 +983,7 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 pair = (view["previous"], view["key"])
                 if pair not in changes:
                     try:
-                        changes[pair] = await compare(eid, rid, view["before"], infos[rid])
+                        await compare(eid, rid, view["before"], infos[rid])
                     except UnsupportedComparison:
                         changes[pair] = None
                 if changes[pair] is None:
@@ -1130,7 +1159,7 @@ async def prepare_study(args, path, out, stamp, phase):
     targets = matching(args.points, stamp)["traces"] if args.points else None
     if args.points and (not isinstance(targets, dict) or not targets):
         raise ValueError("--points needs a nonempty traces map")
-    study = Study(out, stamp, targets, phase)
+    study = Study(out, stamp, targets, phase, flip_y=args.flip_y)
     async with connect(path, args.window_id, cache=args.cache) as query:
         if args.index:
             index = matching(args.index, stamp)
@@ -1150,6 +1179,10 @@ async def prepare_study(args, path, out, stamp, phase):
             if row["type"] == "Draw" and any(needs_state(b, k) for k in ("depth", "stencil")):
                 row["diagnosis"] = await diagnose(query, row)
         write_text(out.with_suffix(".bindings.txt"), inventory(rows))
+        # Supply only verified event identities. An unfinished draft cannot pass validate().
+        draft = dict(capture=stamp, mode="region", title="", summary="", flipOutputs=args.flip_y,
+                     nodes=[dict(eid=r["eid"], chapter="", title="", story=["", "", ""], note="") for r in rows])
+        write_text(out.with_suffix(".draft.json"), json.dumps(draft, ensure_ascii=False, indent=2))
         phase("bindings")
     data = dict(schema="rdc-study/1", capture=stamp, actions=rows, index=index, flipOutputs=args.flip_y,
                 comparisons=study.views, pixels=study.receipts, descriptors=study.descriptors, shaders=[])
@@ -1196,7 +1229,7 @@ async def run(args):
         raise ValueError("inspect --flip-y requires an HTML output")
     if args.command == "study":
         positive(args.max_queries)
-        suffixes = (".bindings.txt", ".hlsl.txt", ".deltas.txt", ".pixels.txt", ".sheet.png")
+        suffixes = (".bindings.txt", ".draft.json", ".hlsl.txt", ".deltas.txt", ".regions.png", ".pixels.txt", ".sheet.png")
         if any(out.with_suffix(s).exists() for s in suffixes):
             raise FileExistsError("Study evidence already exists; choose a fresh output name")
     if getattr(args, "study", None) and out.with_suffix(".recipe.json").exists():
@@ -1260,6 +1293,10 @@ async def generate(args, path, out, stamp, report, quick, started):
                       "differences": ".deltas.txt", "pixels": ".pixels.txt"}.get(name)
             if suffix and (name != "shaders" or args.targets):
                 args.cache.recovery.produced.append(out.with_suffix(suffix))
+            if name == "bindings":
+                args.cache.recovery.produced.append(out.with_suffix(".draft.json"))
+            if name == "differences" and out.with_suffix(".regions.png").is_file():
+                args.cache.recovery.produced.append(out.with_suffix(".regions.png"))
         now = time.perf_counter()
         phases[name] = round((now - last) * 1000)
         last = now
@@ -1485,6 +1522,8 @@ async def generate(args, path, out, stamp, report, quick, started):
                           without_preview=[n["eid"] for n in spec["nodes"] if not n["views"]])
             if preview_errors:
                 status["preview_errors"] = preview_errors
+    if report or quick:
+        status["html_bytes"] = out.stat().st_size
     status.update(cache=args.cache.stats(), recovery=args.cache.recovery.attempt,
                   elapsed_ms=round((time.perf_counter()-started)*1000))
     print(json.dumps(dict(output=str(out), capture=stamp, **status), ensure_ascii=False))

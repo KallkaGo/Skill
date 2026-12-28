@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from itertools import groupby
 
 from attachments import color_target, stencil_label
-from changes import UnsupportedComparison
+from changes import UnsupportedComparison, mask_alpha
 from collect import _plain, _previous, point_receipt
 from contributions import known_outputs
 from evidence import verify
@@ -164,7 +164,7 @@ def _plane(masks, change, *channels):
         idx, count = change["planes"].get(channel, (-1, 0))
         if count and idx >= 0:
             with _image(masks[idx]) as image:
-                return image.getchannel("A")
+                return mask_alpha(image)
 
 
 def _inside(plane):
@@ -210,15 +210,19 @@ def _targets(b):
         t["rid"] for p in b["stage_textures"].values() for t in p["textures"]}
 
 
-def _observations(active, masks, infos):
+def _observations(active, masks, infos, *, regions=None, flip_y=False):
     """Pick hit/control pairs on the primary attachment and matching raster-space DSV.
     A spatial overlap is a measurement, not a proposed resource link.
     """
-    from PIL import ImageChops
+    from PIL import Image, ImageChops, ImageDraw, ImageOps
 
     points, ends = defaultdict(dict), {}
     lines, previous = [], None
-    for row in active:
+    if regions and active:
+        cols = min(5, len(active))
+        atlas = Image.new("RGB", (cols*232, ((len(active)+cols-1)//cols)*150), "#141920")
+        draw = ImageDraw.Draw(atlas)
+    for i, row in enumerate(active):
         eid, b = row["eid"], row["bound"]
         dsv, rt = b.get("depth"), b.get("rt_slots", {}).get("0")
         for rid in _targets(b):
@@ -238,6 +242,19 @@ def _observations(active, masks, infos):
         stencil = _plane(masks, ds["change"], "G") if ds else None
         depth = _plane(masks, ds["change"], "R") if ds else None
         primary = current or stencil or depth
+        if regions:
+            x, y = i%cols*232, i//cols*150
+            label = "no mask"
+            if primary:
+                label = ("RT0 RGB" if colors[0]["change"]["planes"]["RGB"][1] else "RT0 A") if current else (
+                    "stencil" if stencil else "depth")
+                tile = ImageOps.contain(primary, (224, 126), Image.Resampling.BOX)
+                # Keep thin contours legible in this locator only, never in the actual masks.
+                tile = tile.point([0] + [max(144, v) for v in range(1, 256)])
+                if flip_y:
+                    tile = ImageOps.flip(tile)
+                atlas.paste(tile, (x+(232-tile.width)//2, y+(130-tile.height)//2))
+            draw.text((x+5, y+131), f"E{eid}   {label}", fill="#d5ecff")
         candidates = {}
         if primary:
             hit = _inside(primary)
@@ -263,6 +280,9 @@ def _observations(active, masks, infos):
         previous = (eid, dsv, stencil) if stencil and not current else None
         labels.extend(f"{short(k)}:{v}" for k, v in row["_issues"].items())
         lines.append(f"E{eid} "+ " · ".join(labels))
+    if regions and active:
+        with regions.open("xb") as f:
+            atlas.save(f, "PNG", compress_level=1)
     return {f"像素 {rid}": dict(rid=rid, eid=ends[rid], points=list(xy)) for rid, xy in points.items()}, lines
 
 
@@ -330,8 +350,9 @@ def pixel_digest(traces, rows):
 class Study:
     """Publish evidence as soon as each phase finishes, before the much slower media pass."""
 
-    def __init__(self, out, stamp, targets, phase):
+    def __init__(self, out, stamp, targets, phase, *, flip_y=False):
         self.out, self.stamp, self.targets, self.phase = out, stamp, targets, phase
+        self.flip_y = flip_y
         self.receipts, self.views, self.descriptors = {}, {}, {}
 
     async def probe(self, query, rows, anchors, traces, events, coverage, info_for, compare, infos, masks):
@@ -363,7 +384,8 @@ class Study:
             if views:
                 self.views[str(eid)] = [dict(v) for v in views]
                 anchors[eid]["views"] = views
-        planned, summary = _observations(rows, list(masks), infos)
+        planned, summary = _observations(rows, list(masks), infos,
+                                         regions=self.out.with_suffix(".regions.png"), flip_y=self.flip_y)
         for eid, audit in self.descriptors.items():
             resources = []
             for page in audit["pages"]:
@@ -383,9 +405,8 @@ class Study:
                 raise ValueError(f"Invalid study observation: {name}")
             try:
                 info = await info_for(end, rid)
-                # Cold native histories are expensive. Yield the GUI between
-                # points rather than blocking its heartbeat for a whole batch.
-                data = await point_receipt(query, self.stamp, rid, end, info, xy, group_size=1)
+                # Keep cold histories in pairs so the GUI can still service heartbeats.
+                data = await point_receipt(query, self.stamp, rid, end, info, xy, group_size=2)
                 traces[name] = index_trace(data, self.stamp)
                 self.receipts[name] = data
             except SessionFailure:

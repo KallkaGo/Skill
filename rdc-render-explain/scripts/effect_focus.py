@@ -2,6 +2,8 @@
 import base64
 import io
 
+from changes import mask_alpha
+
 
 def _window(alpha, count):
     from PIL import ImageFilter
@@ -56,7 +58,7 @@ def prepare_focus(spec):
                 if idx not in cache:
                     raw = base64.b64decode(masks[idx].split(",", 1)[1])
                     with Image.open(io.BytesIO(raw)) as mask:
-                        cache[idx] = _window(mask.getchannel("A"), count)
+                        cache[idx] = _window(mask_alpha(mask), count)
                 if cache[idx]:
                     boxes[ch] = cache[idx]
             if boxes:
