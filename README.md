@@ -43,7 +43,15 @@ python "$codexHome/skills/.system/skill-installer/scripts/install-skill-from-git
 
 打开离线 HTML，点上方的流程步骤，查看对应的局部画面和解释。用「切换效果」换主题或回到成片。橙色标记表示这一步改动的位置，不一定是颜色变化；例如，先在脸上标出投影范围，下一笔才压暗肤色。
 
-要查一张纹理的用途，在 **Flow** 里点它。详情会占满页面，点「返回 Flow」可回到原来的位置。配置好 Ruri 后，精查报告的 **HLSL** 可查看各次绘制的反编译代码；若多次绘制共用程序，可用「绘制对比」查看常量、纹理和管线状态的差异。
+要查一张纹理的用途，在 **Flow** 里点它。详情会占满页面，点「返回 Flow」可回到原来的位置。多次绘制共用程序时，可用「绘制对比」查看常量、纹理和管线状态的差异。
+
+## 阅读重构后的 Shader
+
+> 用 $rdc-render-explain 分析 scene.rdc 的角色描边，使用 symbols 目录中与字节码配对的 Unity 元数据。
+
+同时安装两个 Skill 并配置 Ruri 后，当前 Codex 会把关键计算整理成有名称和中文注释的 HLSL，无需额外模型 API。点 **HLSL**，选着色阶段和计算段即可阅读、复制或保存重构版。原稿和命名版留在本地工作目录，不打包进报告。
+
+默认重构关键效果。需要每个选中程序的整支源码时，明确说“完整重构所有 Shader”。首次完整重构需要逐支核对；同一工作区可跨抓帧复用相同字节码、阶段和符号布局的结果，绘制参数仍取本帧。单独运行 Python 只准备或检查材料，见[工作单和元数据配对](shader-reconstruction/references/readable.md)。
 
 ## 指定 Shader 反编译器
 
@@ -60,3 +68,7 @@ $env:RURI_SHADER_DECOMPILER = 'C:\Tools\Ruri\Ruri.ShaderDecompiler.exe'
 ```
 
 这个设置只影响当前终端和从它启动的进程。脚本也可以用 `--ruri` 单次指定路径，优先于环境变量。命令示例和 DLL 用法见 [Ruri 运行说明](shader-reconstruction/references/ruri-runtime.md)。
+
+## 维护报告页面
+
+修改页面时，从 [rdc-render-explain/assets](rdc-render-explain/assets) 下的源文件入手：`viewer.html` 只放页面结构，`viewer.css` 管样式，`viewer.js` 管页面启动和切换。绘制详情、图片操作和 Shader 阅读分别在 `draw_details.js`、`media.js` 和 `shader.js` 中。生成报告时，`scripts/rdc.py` 的 `report_parts()` 会把这些文件内联到同一个 HTML，离线查看无需另带资源目录。

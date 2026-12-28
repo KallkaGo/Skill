@@ -150,14 +150,15 @@ const reader=(()=>{
     figure.append(image,tools);body.append(figure);paint();
   }
 
-  // Expose exact sampling lines where the selected texture is actually shown.
+  // Unmapped texture reads still appear in Flow, without a speculative code link.
   function inputUse(n,v){
     const bar=$("inputUse");bar.replaceChildren();
     if(data===report&&v.role==="input"){
       const op=anchor(n);
       for(const s of n.io?.inputs?.[v.rid]?.slots||[]){
-        if(!s.line||!op?.shaderRefs?.some(i=>data.shaderPrograms[i]?.sid===s.sid&&data.shaderPrograms[i]?.text))continue;
-        bar.append(btn(s.binding+" · 查看原稿 L"+s.line,()=>openShader(op,s.stage,[s.line,s.line])));
+        const p=shaderPrograms(op).find(p=>p.sid===s.sid&&p.stage===s.stage);
+        const section=shaderSection(p,s.line);
+        if(section)bar.append(btn(s.binding+" · 查看计算",()=>openShader(op,s.stage,section)));
       }
     }
     bar.hidden=!bar.childElementCount;
@@ -182,7 +183,7 @@ const reader=(()=>{
         const back=btn("返回 E"+n.eid,()=>choose(n));
         d.open=true;d.querySelector("summary").after(back);d.scrollIntoView({block:"start"});
       });
-      link.title="只共用算法，参数以本次 HLSL 符号对照为准";
+      link.title="只共用算法，参数以当前绘制为准";
       link.className="sharedReading";$("code").append(link);
     }
   }

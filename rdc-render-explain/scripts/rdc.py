@@ -31,7 +31,7 @@ from mesh import export_projection
 from overview import (FULL_FRAME, empty_work, first_look_node, frame_events, mrt_unwritten_reason, overview,
                       rid_may_be_written, selected_rows)
 from pixels import index_trace
-from readings import STAGES, attach_programs, programs_from, reading, shader_digest, shaders
+from readings import STAGES, attach_programs, load_readings, programs_from, reader_spec, reading, shader_digest, shaders
 from replay_cache import ReplayCache
 from sources import complete_sources, local_receipts
 from study import Study, apply_study, inventory, locate, same_inputs, sheet, study_rows, write_text
@@ -109,18 +109,23 @@ def _dedup_spec(spec):
 
 def report_parts(spec, *, combined=False):
     assets = Path(__file__).resolve().parents[1] / "assets"
-    template = (assets / "viewer.html").read_text(encoding="utf-8")
+
+    def inline(*names):
+        return "\n".join((assets / name).read_text(encoding="utf-8") for name in names)
+
+    template = inline("viewer.html")
     # Keep scripts inert when viewer.html is opened without a capture.
     header, content = template.split('<template id="report-body">\n')
     body, footer = content.rsplit("</template>\n", 1)
     template = header[:header.index("<body>")] + "<body>\n" + body + footer
     chart = not combined and spec["mode"] in ("overview", "region")
-    template = template.replace("__RDC_GRAPH__", (assets / "graph.js").read_text(encoding="utf-8") if chart else "")
-    template = template.replace("__RDC_FLOW__", (assets / "flow.js").read_text(encoding="utf-8"))
-    template = template.replace("__RDC_COMPARE__", (assets / "draw_compare.js").read_text(encoding="utf-8"))
-    template = template.replace("__RDC_FOCUS__", (assets / "effect_focus.js").read_text(encoding="utf-8"))
-    template = template.replace("__RDC_READER__", (assets / "reader.js").read_text(encoding="utf-8"))
-    template = template.replace("/*RDC_READER_CSS*/", (assets / "reader.css").read_text(encoding="utf-8"))
+    template = template.replace("/*RDC_STYLES*/", inline("viewer.css", "reader.css"))
+    template = template.replace("__RDC_GRAPH__", inline("graph.js") if chart else "")
+    # The scripts share one lexical scope. Initialize the viewer first, then bind controls before startViewer().
+    scripts = inline("viewer.js", "draw_details.js", "media.js", "effect_focus.js",
+                     "draw_compare.js", "shader.js", "flow.js", "reader.js")
+    template = template.replace("__RDC_SCRIPTS__", scripts)
+    spec = reader_spec(spec)
     emit_spec, pool = (spec, None) if combined else _dedup_spec(spec)
     prefix, suffix = template.split("__RDC_DATA__")
     encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
@@ -1187,7 +1192,8 @@ async def prepare_study(args, path, out, stamp, phase):
     data = dict(schema="rdc-study/1", capture=stamp, actions=rows, index=index, flipOutputs=args.flip_y,
                 comparisons=study.views, pixels=study.receipts, descriptors=study.descriptors, shaders=[])
     programs = {}
-    if args.ruri or args.targets or os.environ.get("RURI_SHADER_DECOMPILER"):
+    if (args.ruri or args.targets or os.environ.get("RURI_SHADER_DECOMPILER") or args.metadata
+            or args.key_shaders or args.readable in ("key", "full")):
         available = [f"{r['eid']}:{s}" for r in rows for s, sid in r["bound"]["shaders"].items()
                      if sid and s in STAGES]
         if args.targets and set(args.targets) - set(available):
@@ -1311,6 +1317,8 @@ async def generate(args, path, out, stamp, report, quick, started):
     constant_samples = {}
     if args.command == "report":
         spec = matching(args.recipe, stamp)
+        if getattr(args, "reading_dir", None) and not (prepared or args.shaders):
+            raise ValueError("--reading-dir needs an explicit --study or --shaders receipt")
         spec.pop("sourceCompletion", None)
         if spec["mode"] not in ("frame", "region"):
             raise ValueError("Check capture identity and recipe mode (frame/region)")
@@ -1363,7 +1371,10 @@ async def generate(args, path, out, stamp, report, quick, started):
         elif any(getattr(args, k, None) is not None for k in limits):
             raise ValueError("Source limits on report require --auto-io or --auto-sources")
         if args.shaders:
-            programs = programs_from(args.shaders, matching(args.shaders, stamp))
+            bundle = matching(args.shaders, stamp)
+            programs = programs_from(args.shaders, bundle)
+        if prepared or args.shaders:
+            load_readings(args, prepared or args.shaders, bundle, programs)
         if args.read_constants and (source_options is None or not programs):
             raise ValueError("--read-constants needs --study with shaders, or --auto-io / --auto-sources with shader receipts")
     if args.command == "mark":
@@ -1414,14 +1425,14 @@ async def generate(args, path, out, stamp, report, quick, started):
                                       media_mode=media_mode, cache_dir=cache_dir, source_options=source_options,
                                       constant_samples=constant_samples, read_constants=getattr(args, "read_constants", False),
                                       phase=phase, all_deltas=bool(prepared))
-                shown = sum(len(n["code"]) for n in spec["nodes"])
+                excerpts = Counter(c["kind"] for n in spec["nodes"] for c in n["code"])
                 reused_unwritten = sum(bool(v.get("reusedFrom")) for n in spec["nodes"] for v in n.get("views", ()))
                 status = {"stages": len(spec["nodes"]), "images": len(spec["images"]),
                           "meshes": sum(bool(n.get("mesh")) for n in spec["nodes"]),
                           "reused_unwritten": reused_unwritten,
                           "media_mode": media_mode,
-                          "coverage": spec.get("coverage"), "excerpts": shown,
-                          "omitted_assembly": original_count - shown}
+                          "coverage": spec.get("coverage"), "excerpts": excerpts["reading"],
+                          "omitted_assembly": original_count - excerpts.total(), "omitted_source": excerpts["source"]}
                 if any("checks" in n for n in spec["nodes"]):
                     status["relationships"] = Counter(c["status"] for n in spec["nodes"] for c in n.get("checks", []))
                     status["open_sources"] = {n["eid"]: [s["rid"] for s in n["checks"]
@@ -1435,6 +1446,8 @@ async def generate(args, path, out, stamp, report, quick, started):
                     status.update(constant_status(spec))
                     pool = spec["shaderPrograms"]
                     status["shader_programs"] = sum(bool(p.get("text")) for p in pool)
+                    status["named_programs"] = sum(bool(p.get("named")) for p in pool)
+                    status["readable_programs"] = Counter(p["readable"]["scope"] for p in pool if p.get("readable"))
                     status["missing_shader_sources"] = {
                         op["eid"]: [pool[i]["stage"] for i in op["shaderRefs"] if not pool[i].get("text")]
                         for n in spec["nodes"] for op in n["ops"] if "shaderRefs" in op
@@ -1477,6 +1490,8 @@ async def generate(args, path, out, stamp, report, quick, started):
                               budget_limited=info["budget_limited"], image_guided=info["image_guided"])
     if identity(path) != stamp:
         raise ValueError("Capture changed during analysis")
+    if args.command in ("study", "shaders") and "readingPlan" in data:
+        status["reading_plan"] = dict(data["readingPlan"], work=str(out.with_suffix(".media") / "reading"))
     if not report:
         content = json.dumps({"capture": stamp, **data}, ensure_ascii=False, indent=2, allow_nan=False)
     if quick:
@@ -1570,6 +1585,12 @@ def cli():
     study.add_argument("--no-constants", action="store_true", help="Skip sampling statically referenced HLSL constants")
     study.add_argument("--flip-y", action="store_true")
     study.add_argument("--max-queries", type=int, default=256, help="Budget for uncached local evidence reads")
+    for cmd in (program, study):
+        cmd.add_argument("--metadata", type=Path, help="Bytecode + Unity symbol pairs or shader-symbols.json")
+        cmd.add_argument("--readable", choices=("key", "full", "off"),
+                         help="Prepare Codex reading work: key effects (default), all selected programs, or raw only")
+        cmd.add_argument("--key-shaders", nargs="+", metavar="EID:STAGE",
+                         help="Require a checked reading for these selected programs without excluding other stages")
     mark = modes.add_parser("mark", parents=[shared], help="Export a texture to an offline annotation page")
     mark.add_argument("--eid", type=int, required=True)
     mark.add_argument("--rid", required=True)
@@ -1582,6 +1603,7 @@ def cli():
     report = modes.add_parser("report", parents=[shared], help="Fetch cited images and code → interactive HTML")
     report.add_argument("recipe", type=Path)
     report.add_argument("--study", type=Path, help="Use a completed study; implies --auto-io and expands reading parts")
+    report.add_argument("--reading-dir", type=Path, help="Use separately prepared readings for --study or --shaders")
     report.add_argument("--read-constants", action="store_true",
                         help="Read missing events' referenced HLSL constants within the auto-IO query budget")
     report.add_argument("--selection", type=Path)

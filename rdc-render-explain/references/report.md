@@ -18,9 +18,9 @@ python -B -X utf8 "<工具>" inspect "<场景.rdc>" --eids 48 41 -o "<输出>/fi
 
 ## 逐笔提供完整着色器
 
-精查范围内每个 Draw / Dispatch 的每个有效阶段都应有完整代码，包括不读纹理的 VS、只写模板的绘制、复用程序和未写阅读版的事件。优先用 `study --ruri` 一次准备所选绘制。用独立回执时，按实际绑定将所选事件的全部阶段合为一次 `shaders --targets`；不扫描无关事件，不给没有 PS 的绘制虚构 PS。
+精查范围内每个 Draw / Dispatch 的每个有效阶段都应在本地备齐完整代码，包括不读纹理的 VS、只写模板的绘制、复用程序和未写阅读版的事件。优先用 `study --ruri` 一次准备所选绘制。用独立回执时，按实际绑定将所选事件的全部阶段合为一次 `shaders --targets`；不扫描无关事件，不给没有 PS 的绘制虚构 PS。
 
-如果 `scan --bindings` 未确认回放已定位到该事件，报告只用它的动作索引，不按候选绑定套用其他事件的代码。用 `--auto-io` 或 `--details` 补查绑定；该事件自己的 `--shaders` 回执仍可显示原稿。
+如果 `scan --bindings` 未确认回放已定位到该事件，报告只用它的动作索引，不按候选绑定套用其他事件的代码。用 `--auto-io` 或 `--details` 补查绑定；只用该事件自己的 `--shaders` 回执核实重构稿。
 
 有匹配的真实源码就引用源码。否则对有原始 DXBC/DXIL 的关键事件用本机 `shader-reconstruction`，先读它的 SKILL.md 和本机运行方式。把下面的目标替换为已确认的 EID、阶段，已有同一捕获的结果不要重跑：
 
@@ -29,7 +29,9 @@ python -B -X utf8 "<工具>" shaders "<场景.rdc>" --targets 48:vs 48:ps 53:cs 
 python -B -X utf8 "<工具>" report "<场景.rdc>" "<输出>/region.recipe.json" --auto-io --shaders "<输出>/shaders.json" --read-constants --media none -o "<输出>/region.html"
 ```
 
-命令调用 `$CODEX_HOME/skills/shader-reconstruction/scripts/reconstruct.py`（默认用户目录下的 .codex）。已设置 RURI_SHADER_DECOMPILER 时可省略 --ruri。回执中的 file 相对 shaders.json，指向本地 HLSL 原稿。生成后全文随 HTML 离线保存，同阶段同 SID 只嵌入一份，在各自 EID 的「HLSL」中打开。「关键代码」保留[逐段解读](shader.md)，只为关键算法编写，不是查看全文的前提。
+命令调用 `$CODEX_HOME/skills/shader-reconstruction/scripts/reconstruct.py`（默认用户目录下的 .codex）。已设置 RURI_SHADER_DECOMPILER 时可省略 --ruri。回执中的 file 相对 shaders.json，指向本地 HLSL 原稿。「HLSL」只列出有重构版的阶段。同阶段同 SID 的算法只嵌入一份，参数按绘制区分。「本次解读」保留[逐笔计算依据](shader.md)，同一阶段已有重构版时只讲本次参数与结论，不重复列代码。
+
+在两条命令之间，按[重构关键程序](shader.md#重构关键程序)完成工作单。成稿显式传 `--study` 或 `--shaders`。脚本在本地检查原稿和命名版，只把重构版写入 HTML。仅靠自动发现的旧回执仍可支撑绑定与读写分析，不能替代重构。缺少重构版的阶段不显示代码入口。
 
 `--study` 自动复用已有常量，不为旧底稿隐式发起常量查询。已获准回放时，给旧底稿或带 Shader 回执的自动报告加 `--read-constants`，用 `--max-queries` 的余量读取尚无常量回执的事件。已有部分回执但预算不足的事件，按 [study 说明](study.md) 重新准备。回执中 `constant_lanes` 为显示的分量数，`automatic_lanes` 为其中直接按代码引用生成的数量；`constant_gaps` 只列已尝试取值时遇到的缺口。无缺口不代表所有程序均已取值。
 
@@ -79,7 +81,7 @@ python -B -X utf8 "<工具>" report "<场景.rdc>" "<输出>/region.recipe.json"
 - 顶层 `highlight` 选一个读者一眼就能看出作用的代表 EID（必须有 `story`），打开即看该步。`start` 选成片，确认方向正常、确实有颜色输出。没有 `highlight` 时先看成片与总览。`summary` 或 `guideIntro` 用两三句话讲清画面做法。没有 `story` 的旧配方仍从逐笔查看开始。
 - `chapter` 按视觉目的归组。每章只在一个代表节点写 `guide`：`title` 为一个具体问题，`note` 概括效果，`steps` 为按先后排列的 `[EID, 短标签, 一句白话解释]`。选 2–4 步就能讲清时，不用列出全部绘制；单笔不硬拆。EID 必须是本报告中不重复的锚点，且包含代表节点，可用更早的画面作为起点。顺序不等于数据依赖。其余绘制始终保留在详情及完整 Flow，不能为缩短流程删证据。
 - 同一局部的前后对照可用 `guide.focus` 指定其中一个步骤的 EID，共用它的取景框。先确认图像坐标、朝向和范围可比；只共用取景，不借用其它绘制的变化标记。
-- 每笔 `story` 仍按输入、处理、输出各写一句，保留在绘制详情。使用直观名称，名词首次出现时说明用途。证据不足时只讲能证实的部分。数值和着色器解读留在 `note` 与 `code`；共用算法时不能套用代表节点的参数。完整代码仍须逐笔可见。
+- 每笔 `story` 仍按输入、处理、输出各写一句，保留在绘制详情。使用直观名称，名词首次出现时说明用途。证据不足时只讲能证实的部分。数值和着色器解读留在 `note` 与 `code`；共用算法时不能套用代表节点的参数。
 - `materials` 可选，键只能是本次 `io.inputs` 的真实资源 ID，优先给影响结论的纹理写“短名：通道及用途”。从纹理、通道、绑定和 HLSL 核实，不靠文件名猜，不确定的用途标成推断。资源编号和槽位保留在详细视图。
 - 局部图依据实际差分自动取景。「标出变化」用橙色指示所选通道的变化位置，「看全图」用白框给出局部位置，详情计数来自整个附件。模板标记面积、颜色变化面积、几何覆盖和实际最终可见面积不能混用。没有差分时只能显示累计结果。
 
@@ -189,7 +191,7 @@ Flow 的资源线描述**这次调用**。有读取路径、测试记录或写�
 - `reads/writes` 是输入/输出 RID 字符串数组。`links` 从较早节点指向当前节点，RID 必须同时在来源的 writes 和当前的 reads 中。底图留存时当前 reads 写明原目标，why 解释保留的内容，不把留存写成额外采样。
 - `views` 第一张是默认预览。输出例：`{"rid":"ResourceId::99","label":"场景色","slot":0}`，`slot` 仅指颜色附件的真实零基槽号。输入例：`{"rid":"ResourceId::77","label":"PS t2","role":"input","thumb":512}`。`thumb` 限制预览最长边，省略时保留原始尺寸。`gain` 是 1–256 的整数，只提亮显示。输入、输出分栏显示，点图可切换；没有图片的绑定仍可查编号。
 - 可选 `channels` 的键为 RGB、R、G、B、A；`flipY` 默认 false。可选 `before` 是同一 RID、同一显示方式、内容已定义的较早事件。先核对两图确实可比。传入标记时，至少一张图须匹配观察 EID、RID 和 flipY。
-- `code` 可省略或放多段。阅读版的 `ranges` 指向对应 Ruri HLSL 原稿的一基闭区间；`reading` 每项一行，`focus` 为**阅读版**的一基高亮行。脚本校验捕获、EID、stage、SID 与行号，计算含义要对照原稿和实际资源。真实源码可用 `stage, mode:"source", first, last, focus, why`（多文件可传零基 file_index）。每段不超过 120 行。旧配方中的反汇编会跳过，回执 `omitted_assembly` 非零时补阅读版或明确说明缺口。
+- `code` 可省略或放多段。阅读版的 `ranges` 指向对应 Ruri HLSL 原稿的一基闭区间；`reading` 每项一行，`focus` 为**阅读版**的一基高亮行。脚本校验捕获、EID、stage、SID 与行号，计算含义要对照原稿和实际资源。每段不超过 120 行。旧配方的源码片段和反汇编不展示；检查 `omitted_source`、`omitted_assembly`，需要讲算法时补写阅读版。
 - 预览、代码、链接都按证据选用。生成后检查相邻 .media 图和实际页面；有截断、视图不匹配或导出失败，先修正对应依据再用新输出名生成。用支持的浏览器打开 HTML 即可使用。
 
 ## 查看和交付

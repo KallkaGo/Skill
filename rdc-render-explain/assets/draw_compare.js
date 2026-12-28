@@ -1,16 +1,13 @@
-// Only compare event-local observations. Source is pooled by SID, values and images never are.
+// The algorithm can be shared. Compare each draw's own values and images.
 function constantNotes(n){
   const notes=el("details","");
   notes.append(el("summary","E"+n.eid+" · 常量取值缺口 "+n.constantGaps.length));
   for(const reason of n.constantGaps)notes.append(el("p",reason));
   return notes;
 }
-function setupDrawCompare(op,program,list,select){
-  const button=$("shaderCompare"),panel=$("shaderDiff"),pane=$("shaderPane");
-  pane.hidden=false;panel.hidden=true;panel.replaceChildren();
-  button.hidden=true;button.onclick=null;
-  if(op.eid!==node.eid||op.type!=="Draw"||!program||!op.bound?.shaders)return;
-  const current={n:node,b:op.bound},programs=op.bound.shaders;
+function drawPeers(op,program){
+  if(op.eid!==node.eid||op.type!=="Draw"||!op.bound?.shaders)return [];
+  const programs=op.bound.shaders;
   const peers=[];
   for(const n of nodes){
     if(n.eid===node.eid)continue;
@@ -21,20 +18,32 @@ function setupDrawCompare(op,program,list,select){
     const exact=stages.every(s=>(programs[s]||null)===(b.shaders[s]||null));
     peers.push({n,b,common,exact});
   }
+  return peers.sort((a,b)=>Number(b.exact)-Number(a.exact)||a.n.eid-b.n.eid);
+}
+
+function setupDrawCompare(op,program,list,select,compareOnly){
+  const button=$("shaderCompare"),panel=$("shaderDiff"),pane=$("shaderPane");
+  pane.hidden=false;panel.hidden=true;panel.replaceChildren();
+  button.hidden=true;button.onclick=null;
+  const peers=drawPeers(op,program);
   if(!peers.length)return;
-  peers.sort((a,b)=>Number(b.exact)-Number(a.exact)||a.n.eid-b.n.eid);
-  const tools=["shaderMap","shaderCopy","shaderSave","shaderMessage"].map(id=>[$(id),$(id).hidden]);
+  const current={n:node,b:op.bound};
+  const tools=["shaderMap","shaderCopy","shaderSave","shaderMessage","shaderSections"].map(id=>[$(id),$(id).hidden]);
   const toggle=show=>{
     pane.hidden=show;panel.hidden=!show;
-    button.textContent=show?"返回代码":"绘制对比 · "+peers.length;
+    button.textContent=show?(program.readable?"返回代码":"返回参数"):"绘制对比 · "+peers.length;
     button.setAttribute("aria-expanded",String(show));
     for(const [tool,hidden] of tools)tool.hidden=show||hidden;
     if(show&&!panel.childElementCount)drawCompare(panel,peers,current,item=>{
-      select(list.find(p=>p.stage===item.stage&&p.sid===item.sid),[item.line,item.line]);
-      $("shaderText").focus({preventScroll:true});
+      const target=list.find(p=>p.stage===item.stage&&p.sid===item.sid);
+      const section=shaderSection(target,item.line);
+      if(section)return ()=>{
+        select(target,section);
+        $("shaderText").focus({preventScroll:true});
+      };
     });
   };
-  button.hidden=false;button.onclick=()=>toggle(panel.hidden);toggle(false);
+  button.hidden=compareOnly;button.onclick=()=>toggle(panel.hidden);toggle(compareOnly);
 }
 
 function drawCompare(panel,peers,current,jump){
@@ -158,7 +167,8 @@ function compareBindings(table,a,b,jump){
     (compared?"只比较双方取得的原始位。":"缺少双方都取到的分量，不能判断常量是否相同。"));
   for(const [key,x,y] of delta){
     const label=el("div","");
-    label.append(btn(key+" ↗",()=>jump(y)));
+    const go=jump(y);
+    label.append(go?btn(key+" ↗",go):key);
     if(y.inference)label.append(el("small","推断 · "+y.inference));
     const value=t=>cell(t.value,t.format+" · 0x"+t.bits);
     row(label,value(x),value(y));

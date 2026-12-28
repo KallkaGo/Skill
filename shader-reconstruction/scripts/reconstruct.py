@@ -7,7 +7,6 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
-import sys
 import tempfile
 
 
@@ -49,39 +48,31 @@ def inspect_program(blob):
     }
 
 
-def reconstruct(args):
-    source = args.input.resolve(strict=True)
-    blob = source.read_bytes()
-    program = inspect_program(blob)
-    if args.expect_stage and args.expect_stage != program["stage"]:
-        raise ValueError(f"Expected {args.expect_stage}, but the program is {program['profile']}")
-    if not args.ruri or not Path(args.ruri).is_file():
+def ruri_command(ruri, dotnet=None):
+    if not ruri or not Path(ruri).is_file():
         raise ValueError("Set --ruri or RURI_SHADER_DECOMPILER to the full path of "
                          "Ruri.ShaderDecompiler.exe or Ruri.ShaderDecompiler.dll")
-    ruri = Path(args.ruri).resolve(strict=True)
+    ruri = Path(ruri).resolve(strict=True)
     if ruri.suffix.lower() == ".dll":
-        dotnet = args.dotnet or shutil.which("dotnet")
+        dotnet = dotnet or shutil.which("dotnet")
         if not dotnet:
             raise ValueError("dotnet is not on PATH; supply the existing runtime via --dotnet")
-        command = [str(dotnet), str(ruri)]
-    elif ruri.suffix.lower() == ".exe":
-        command = [str(ruri)]
-    else:
-        raise ValueError("Ruri CLI must be an existing .exe or .dll")
+        return [str(dotnet), str(ruri)]
+    if ruri.suffix.lower() == ".exe":
+        return [str(ruri)]
+    raise ValueError("Ruri CLI must be an existing .exe or .dll")
 
-    symbols = args.symbols.resolve(strict=True) if args.symbols else None
-    output_model = args.shader_model or program["shaderModel"]
-    output = args.output_dir.resolve()
-    output.mkdir(parents=True, exist_ok=False)
-    raw = output / "shader.raw.hlsl"
-    log = output / "ruri.log"
-    with tempfile.TemporaryDirectory(prefix="ruri-input-", dir=output) as tmp:
+
+def run_ruri(blob, program, raw, command, *, symbols=None, shader_model=None):
+    """Both editions use the same private input and backend settings."""
+    log = raw.parent / "ruri.log"
+    with tempfile.TemporaryDirectory(prefix="ruri-input-", dir=raw.parent) as tmp:
         # A private input copy prevents unnoticed auto-discovery of unrelated metadata.
         binary = Path(tmp) / f"input.{program['format']}"
         binary.write_bytes(blob)
         generated = Path(tmp) / "shader.hlsl"
-        command += [str(binary), str(generated), "--format", program["format"],
-                    "--shader-model", str(output_model)]
+        command = [*command, str(binary), str(generated), "--format", program["format"],
+                   "--shader-model", str(shader_model or program["shaderModel"])]
         if symbols is not None:
             command += ["--symbols", str(symbols)]
         result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -91,13 +82,30 @@ def reconstruct(args):
             raise RuntimeError(f"Ruri exited with code {result.returncode}; see {log}")
         if not generated.is_file() or not generated.read_text(encoding="utf-8-sig").strip():
             raise RuntimeError(f"Ruri returned no HLSL; see {log}")
-        shutil.move(generated, raw)
+        # A move preserves the temporary directory's private ACL on Windows.
+        with raw.open("xb") as file:
+            file.write(generated.read_bytes())
+
+
+def reconstruct(args):
+    source = args.input.resolve(strict=True)
+    blob = source.read_bytes()
+    program = inspect_program(blob)
+    if args.expect_stage and args.expect_stage != program["stage"]:
+        raise ValueError(f"Expected {args.expect_stage}, but the program is {program['profile']}")
+    command = ruri_command(args.ruri, args.dotnet)
+    symbols = args.symbols.resolve(strict=True) if args.symbols else None
+    output_model = args.shader_model or program["shaderModel"]
+    output = args.output_dir.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    raw = output / "shader.raw.hlsl"
+    run_ruri(blob, program, raw, command, symbols=symbols, shader_model=output_model)
 
     metadata = {
         "input": str(source),
         "inputBytes": len(blob),
         "program": program,
-        "ruri": str(ruri),
+        "ruri": command[-1],
         "symbols": str(symbols) if symbols else None,
         "outputShaderModel": output_model,
         "rawHlsl": str(raw),

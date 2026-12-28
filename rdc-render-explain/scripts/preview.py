@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from rdc import encoded, render
+from readings import reader_spec
 
 TAG = '<script id="report" type="application/json">'
 TEX_TAG = '<script id="report-textures">const rdcTextures='
@@ -152,7 +153,7 @@ def write_bundle(reports, textures, output):
         flush()
     for mode, key in (("frame", "frameData"), ("overview", "quickData")):
         if mode in reports and reports[mode] is not primary:
-            obj = json.dumps(reports[mode], ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c")
+            obj = json.dumps(reader_spec(reports[mode]), ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c")
             tags.append(f'<script id="{key}" type="application/json">{obj}</script>')
     page = render(primary, combined=len(reports) > 1).replace("script-src 'unsafe-inline'", "script-src 'self' 'unsafe-inline'", 1)
     page = page.replace(TAG, "\n".join(tags)+"\n"+TAG, 1)

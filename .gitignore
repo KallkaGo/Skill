@@ -20,6 +20,11 @@ test_*.py
 # 报告模板和前端源文件，不包含生成的 HTML。
 !/rdc-render-explain/assets/
 !/rdc-render-explain/assets/viewer.html
+!/rdc-render-explain/assets/viewer.css
+!/rdc-render-explain/assets/viewer.js
+!/rdc-render-explain/assets/draw_details.js
+!/rdc-render-explain/assets/media.js
+!/rdc-render-explain/assets/shader.js
 !/rdc-render-explain/assets/flow.js
 !/rdc-render-explain/assets/graph.js
 !/rdc-render-explain/assets/draw_compare.js

@@ -10,7 +10,7 @@ description: 用 rdc_fusion 只读分析 RenderDoc 的 .rdc。用户要看帧流
 - **“这一帧做了什么？”** 按 [整帧分析](references/frame.md) 先交付 `scan -o "<输出>/overview.html"` 和同名 JSON 索引。首轮不查绑定、不抓图、不反编译。只问概览就停；还要求解释具体效果时接着追查。
 - **“EID 读了什么、往哪写？”** 用 `inspect --eids` 或直接查 MCP。一次调用是一个节点，MRT 并列，深度/模板单列读写状态。区分绑定、执行前后变化和最终可见贡献。只问数值就直接答。
 - **“这个结果是怎么来的？”** 按 [局部取证](references/region.md) 锁定命中点和对照点。只追能区分解释的输入、混合或测试。已有坐标不要求重画。找一层候选用 `inspect --follow`；需要沿多次写入继续查时再用 [贡献追踪](references/contributions.md) 的 `inspect --upstream`。
-- **“算法是怎么实现的？”** 按 [Shader 阅读版](references/shader.md) 从输出倒推输入、公式和分支。若只找到中间材质写入，沿实际消费者找光照计算。把 Shader、固定功能状态、用途推断分开讲。
+- **“算法是怎么实现的？”** 按 [Shader 阅读版](references/shader.md) 从输出倒推输入、公式和分支。精查时就由当前 Codex 重构关键计算，不必等用户另说“整理源码”。若只找到中间材质写入，沿实际消费者找光照计算。把 Shader、固定功能状态、用途推断分开讲。
 - **“这个资源给谁用？”** 从指定写入版本向后查使用记录，核对消费者的实际槽位和代码，遇到覆盖、清除、复制时重新确定版本。未确认的使用者只列为候选。
 
 ## 先看懂画面，再查绘制
@@ -23,9 +23,11 @@ description: 用 rdc_fusion 只读分析 RenderDoc 的 .rdc。用户要看帧流
 
 从收到明确分析任务时计时，包括定位、取证、解读、生成和检查。以能打开、能回答用户问题的**完整 HTML** 为准，不用速览或单条命令的耗时代替。只问概览、数值或单次绑定时直接回答，不走完整流程。
 
+按 [Shader 工作单](references/shader.md#重构关键程序) 用 `shader-reconstruction` 先复用、再补写关键程序的可读 HLSL；有匹配证据的 Unity 元数据传 `--metadata`，完整源码重构用 `--readable full`。各次 Draw 的实值、分支和差异留在本次节点。
+
 1. **先定位，立即开始慢操作。** 解释一个对象或效果且需要多次绘制、差分、算法时，走[多绘制精查](references/study.md)。未知 EID 用 `scan --locate -o "<输出>/locate.json"` 看同名 TXT；已有事件则跳过。尽量在前 45 秒启动一次 `study`，让取证、贴图和网格导出在写解读时继续。它是分析底稿，不是交付物。
 2. **导出时就开始写。** 把同名前缀的 `.draft.json` 另存为 `notes.json`，事件号和抓帧信息已填好。对照 `.bindings.txt`、`.hlsl.txt` 和原稿写算法；用 `.regions.png` 提前定位画面变化，再用 `.deltas.txt`、`.pixels.txt` 和 `.sheet.png` 核对实际作用。复杂算法多且已获并行协作许可时，按[独立程序分工](references/study.md#并行解读不同程序)，只共享本轮底稿，不并发回放。阅读版用 [parts 简写](references/shader.md#一段计算对应哪些行)，引文由程序核对展开。
-3. **一次成稿。** 在同一目录写[最小配方](references/report.md#普通报告用最小配方)，用 `report … --study "<输出>/study.json" --media none` 生成正式 HTML。**每个精查 Draw 都要能打开完整 HLSL**，不论是否有人工解读。DXBC/DXIL 用已配置的 Ruri 跑 `study`，默认不限制阶段。单次绘制或已有零散回执用 [shaders + report --auto-io --shaders](references/report.md#逐笔提供完整着色器)。概览和速览不额外反编译。
+3. **一次成稿。** 在同一目录写[最小配方](references/report.md#普通报告用最小配方)，用 `report … --study "<输出>/study.json" --media none` 生成正式 HTML。**报告只展示已核对的重构版**，完整原稿与命名版留在本地。DXBC/DXIL 用已配置的 Ruri 跑 `study`，默认不限制阶段。单次绘制或已有零散回执用 [shaders + report --auto-io --shaders](references/report.md#逐笔提供完整着色器)。概览和速览不额外反编译。
 4. **留出最后 30 秒验收。** 检查回执，[打开成稿](references/study.md#打开成稿验收) 核对主图、关键变化、几何、依据和阅读版。复用 Shader 时用 [HLSL → 绘制对比](references/shader.md#绘制对比) 找出变化的常量、纹理和管线状态，再对照每笔绘制的变化区域。`study` 默认按静态引用取值；检查 `constant_gaps`，缺值不算相同。进度落后时先停与结论无关的扩展，按 `phase_ms` 和 `cache.wait_ms` 排查，沿用已取得的有效证据。
 
 复杂管线（如跨多次合成与历史缓冲、多个独立算法必须逐一还原）预计超过 5 分钟时，提前说明还缺哪条关键依据、为什么要继续，并交付已有结果。不能为赶时间删掉用户点名的范围、跳过关键证据、把速览当终稿或把同一 Draw 的 MRT 拆开。
@@ -36,7 +38,7 @@ description: 用 rdc_fusion 只读分析 RenderDoc 的 .rdc。用户要看帧流
 2. 解释来源：用不同路径的样本检验结论。先看声称产生效果的事件**之前**是否已有该效果，再检查后续是否真的使用或保留了它。相同 RID、同一 Shader、候选命中或文字解释都不能单独证明来源。
 3. **精查报告默认用 `report --auto-io`**。按 [报告格式](references/report.md) 选关键 Draw / Dispatch，补齐本次输入、输出目标与变化。同任务先用绑定、回溯、像素和 Shader 回执，分析已获授权时向 rdc_fusion 补缺。普通读写问题到这里就停，不为所有贴图、底色和测试附件追溯来源。
 4. **按问题自动选择来源。** 如果结论取决于谁遮挡了像素、哪次改了模板、混合用了哪层底色或某张纹理由谁生成，在消费节点写 `focusSources`，分别选 `depth`、`stencil`、`blend`、`resource` 和实际 RID。不等用户指定命令。已知两端和坐标时写 `links[].proof`。图外事件也能提供依据，不必加节点。只有明确要遍查所有上游分支时才换用 `--auto-sources`。
-5. 整帧用少量章节讲画面变化；指定目标用 `region`。完整代码逐笔可见，人工阅读版只解释关键算法。同阶段同 SID 只讲一次，其他事件说明本次绑定、参数或结果的差异。检查报告回执 `missing_shader_sources`，缺项先补原稿；确实无法取得时说明具体事件和阶段，不用反汇编代替 HLSL。
+5. 整帧用少量章节讲画面变化；指定目标用 `region`。每笔保留取证，重点算法写成重构版。同阶段同 SID 只讲一次，其他事件说明本次绑定、参数或结果的差异。检查报告回执 `missing_shader_sources`，缺项先补原稿；确实无法取得时说明具体事件和阶段，不用反汇编代替 HLSL。
 
 ## 绑定正确的捕获
 

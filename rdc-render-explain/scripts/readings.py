@@ -1,4 +1,5 @@
 """Export only selected programs. The installed shader-reconstruction Skill owns DXIL/DXBC decoding."""
+import base64
 import json
 import os
 import re
@@ -40,9 +41,53 @@ def valid_program(program, stage):
             and type(program.get("lines")) is int and program["lines"] > 0)
 
 
+def reading_job(script, action, base, work, receipt, args, *options):
+    # The executable is always from the installed Skill, never a path in a receipt.
+    cmd = [sys.executable, "-B", "-X", "utf8", str(script), action, str(base), "--work", str(work), *options]
+    if getattr(args, "no_cache", False):
+        cmd.append("--no-cache")
+    elif getattr(args, "cache_dir", None):
+        cmd.extend(["--cache-dir", str(args.cache_dir)])
+    result = subprocess.run(cmd, input=json.dumps(receipt), capture_output=True, encoding="utf-8")
+    if result.returncode:
+        raise ValueError(f"Shader {action}: {result.stderr.strip()}")
+    return json.loads(result.stdout)
+
+
+def load_readings(args, path, receipt, programs):
+    """Import checked editions only for an explicitly selected study/shaders receipt."""
+    plan = receipt.get("readingPlan")
+    work = getattr(args, "reading_dir", None)
+    if not plan and not work:
+        return
+    script = reconstruct_script().with_name("readable.py")
+    work = work or path.with_suffix(".media") / "reading"
+    request = dict(shaders=receipt["shaders"], readingPlan=plan)
+    result = reading_job(script, "finish", path.resolve().parent, work, request, args, "--emit")
+    for edition in result["editions"]:
+        stage, uses = edition.pop("stage"), edition.pop("uses")
+        for use in uses:
+            program = programs[use["eid"], stage]
+            if program["sid"] != use["sid"] or not program.get("_source"):
+                raise ValueError(f"Wrong reading for E{use['eid']}:{stage}")
+            program["_edition"] = edition
+
+
 async def shaders(args, path, folder):
     programs = dict.fromkeys(target(v) for v in args.targets)
     script = reconstruct_script()
+    helper = script.with_name("readable.py")
+    mode = getattr(args, "readable", None)
+    metadata = getattr(args, "metadata", None)
+    focus = [target(v) for v in getattr(args, "key_shaders", None) or ()]
+    if mode == "off" and (focus or metadata):
+        raise ValueError("--metadata and --key-shaders require reading mode")
+    if mode != "off" and (mode or focus or metadata) and not helper.is_file():
+        raise FileNotFoundError(f"Update shader-reconstruction: {helper}")
+    if metadata and not metadata.exists():
+        raise FileNotFoundError(metadata)
+    if any(pair not in programs for pair in focus):
+        raise ValueError("--key-shaders must be selected EID:stage pairs")
     ruri = args.ruri or os.environ.get("RURI_SHADER_DECOMPILER")
     if not ruri or not Path(ruri).is_file():
         raise ValueError("Set --ruri or RURI_SHADER_DECOMPILER to the existing Ruri executable or DLL")
@@ -66,13 +111,14 @@ async def shaders(args, path, folder):
         receipt = json.loads(result.stdout)
         hlsl = (dest / "shader.raw.hlsl").read_bytes().decode("utf-8")
         record = dict(stage=receipt["program"]["stage"], sid=sid, profile=receipt["program"]["profile"],
-                      hlsl=hlsl, lines=len(hlsl.splitlines()))
+                      hlsl=hlsl, lines=len(hlsl.splitlines()),
+                      binary=base64.b64encode(dest.with_suffix(".bin").read_bytes()).decode("ascii"))
         if receipt["status"] != "generated" or not hlsl.strip() or not valid_program(record, stage):
             raise ValueError(f"E{eid}:{stage}: inconsistent reconstruction receipt")
         return record
 
     # Only independent local processes run concurrently. Consume results and cache in target order.
-    entries, jobs = [], {}
+    entries, jobs, binaries = [], {}, {}
     with ThreadPoolExecutor(max_workers=3) as pool:
         async with connect(path, args.window_id, cache=cache) as query:
             can_export = False
@@ -127,9 +173,29 @@ async def shaders(args, path, folder):
             else:
                 source.parent.mkdir()
                 source.write_bytes(record["hlsl"].encode("utf-8"))
-            entries.append(dict(eid=eid, stage=stage, sid=sid, profile=record["profile"],
-                                file=source.relative_to(folder.parent).as_posix(), lines=record["lines"]))
-    return dict(shaders=entries)
+            entry = dict(eid=eid, stage=stage, sid=sid, profile=record["profile"],
+                         file=source.relative_to(folder.parent).as_posix(), lines=record["lines"])
+            if record.get("binary"):
+                if (stage, sid) not in binaries:
+                    binary = source.parent.with_suffix(".bin")
+                    if not binary.exists():
+                        with binary.open("xb") as f:
+                            f.write(base64.b64decode(record["binary"], validate=True))
+                    binaries[stage, sid] = binary.relative_to(folder.parent).as_posix()
+                entry["bytecode"] = binaries[stage, sid]
+            entries.append(entry)
+    result = dict(shaders=entries)
+    if mode != "off" and helper.is_file():
+        if not all("bytecode" in e for e in entries) and not (mode or metadata or focus):
+            return result  # Legacy raw-only replay cache, without a reading request.
+        options = ["--scope", mode or "key", "--ruri", str(ruri)]
+        if metadata:
+            options.extend(["--metadata", str(metadata)])
+        if focus:
+            options.extend(["--key-shaders", *(f"{eid}:{stage}" for eid, stage in focus)])
+        result["readingPlan"] = reading_job(helper, "prepare", folder.parent, folder / "reading",
+                                            result, args, *options)
+    return result
 
 
 def programs_from(path, receipt):
@@ -206,10 +272,32 @@ def attach_programs(spec, programs):
                     source = sources.get(key)
                     if source:
                         entry.update(profile=source.get("profile"), text="\n".join(source["_source"]))
+                        entry.update(source.get("_edition", {}))
                     indices[key] = len(pool)
                     pool.append(entry)
                 refs.append(indices[key])
     spec["shaderPrograms"] = pool
+
+
+def reader_spec(spec):
+    """Keep evidence in local receipts. The page needs only checked HLSL and its binding-to-section map."""
+    def public_program(program):
+        result = {k: program[k] for k in ("stage", "sid", "profile") if k in program}
+        reading = program.get("readable")
+        if reading:
+            sections = [dict(title=s["title"], span=s["span"], ranges=s.get("raw", s.get("ranges", [])))
+                        for s in reading["sections"]]
+            result["readable"] = dict(text=reading["text"], scope=reading["scope"],
+                                      focus=reading["focus"], sections=sections)
+        return result
+
+    data = dict(spec)
+    if "shaderPrograms" in data:
+        data["shaderPrograms"] = [public_program(p) for p in data["shaderPrograms"]]
+    if "nodes" in data:
+        data["nodes"] = [dict(n, code=[c for c in n["code"] if c["kind"] == "reading"]) if n.get("code") else n
+                         for n in data["nodes"]]
+    return data
 
 
 def shader_digest(programs):
