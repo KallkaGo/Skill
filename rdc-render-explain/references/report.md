@@ -141,9 +141,9 @@ python -B -X utf8 "<工具>" report "<场景.rdc>" "<输出>/frame.recipe.json" 
 
 **时间花在哪？** `elapsed_ms` 只计本次命令。正式报告的 `phase_ms` 依次计入读取配方与索引（prepare）、自动取证和绑定（evidence，含自动差分）、预览（media，含显式隔离、代码和可选网格）、收尾写盘（finalize）。`cache.wait_ms` 按工具列出实际请求等待，首次调用可能包括连接；批量按整批耗时，不能再加到阶段时间上。若命令耗时短而交付慢，先排查命令间重复探索与配方整理，而不是增加回放并发。
 
-**批量导图**：当连接器提供 `export_textures` 且 GUI 声明 `export_textures_v1` 时，按 EID 合并缓存未命中项，每批最多 8 张，不跨事件。另有 `export_textures_tga_v1` 时，`study` 和 `report --media none` 将已知的预览与原生 DDS 同批导出。临时预览走 TGA，单张也用批量接口；旧窗口用 PNG，无批量能力时逐张导出。回放串行，编码可并行，不重发失败的导出。
+**批量导图**：有 `export_textures_v1` 时，按 EID 合并未命中项，每批最多 8 张。Windows GUI 提供 `export_textures_memory_v1` 时，`study` 和 `report --media none` 可在同一批中取预览和原生 DDS。TGA 通过本机内存管道传递，解码后释放，不写临时文件或 SQLite。回执的 `cache.memory_previews` 是通过管道取得的张数。
 
-TGA 只用于本地中转，原始缓存可能更大。最终 HTML 仍嵌入 WebP / PNG，差分仍用 DDS。尺寸、用途或输入版本尚未确定的视图在后续补齐。取证预算仍按原生快照逐项计算，报告预览不占用取证额度。
+旧窗口按能力使用 TGA 或 PNG 文件，没有批量接口时逐张导出。回放串行，编码可并行，不重发失败的导出。HTML 仍嵌入 WebP / PNG，差分仍用 DDS。取证预算按原生快照逐项计算，报告预览不占用取证额度。
 
 有实际导出时，回执 `cache.texture_exports` 的 `items` 是导出张数（同 `cache.fetched.export_texture`），`calls` 是实际调用次数，等于批量次数 `batches` 加逐张次数 `singles`。`cache.texture_formats` 按格式列出张数。导图等待看 `cache.wait_ms` 下的 `export_textures:*` 和 `export_texture:*`，混合批次记为 `export_textures:mixed`。混合导出和提前编码会让部分预览工作进入差分阶段，对照性能时看整条命令或完整流程，不单独比较 `media`。全部命中缓存时无需连接 GUI，也不产生导出统计。
 
@@ -168,8 +168,8 @@ TGA 只用于本地中转，原始缓存可能更大。最终 HTML 仍嵌入 Web
 只选底稿中的部分绘制时，`cache.reused.preview_origin` 表示找到了同一输入版本或原生各通道零变化的预览来源，`source_event` 表示找到了同阶段、同 SID 的源码查询位置。实际新取多少看 `cache.fetched`。预览来源不能作为像素历史、原生差分或可见贡献的依据。
 
 - 只交付 HTML 时可用 `--media none`，不留媒体目录。默认 `--media shared` 按捕获共享 `.rdc-media/`，预览命中时跳过原图导出。需要每份报告独立保存 Fusion 原始导出文件时传 `--media full`。任务缓存不随报告分发，`--no-cache` 可禁用 SQLite 读写。
-- 新导出的 DDS、TGA 和 PNG 在任务缓存内分块保存。同一资源、同一格式只有逐字节相同的块才共享，每个事件仍能还原完整原图。旧缓存可直接读取，不会自动缩小。`cache.texture_bytes.raw` 和 `shared` 分别是本次写入前的原图总字节数和免于重复存储的字节数，不等于 HTML 的大小。
-- `--media none` 下，同一资源的 PNG 或 TGA 与上次同格式导出逐字节相同、预览尺寸和编码也相同时，可复用编码结果。回执的 `cache.reused.identical_png` 和 `identical_tga` 分别记录复用次数。每次绘制的信息仍独立保留。
+- DDS 和其他文件导出在任务缓存内分块保存，同一资源、同一格式只共享逐字节相同的块。旧缓存可读，不会自动缩小。`cache.texture_bytes.raw` 和 `shared` 分别统计写入缓存前的原图字节数和省下的重复字节数，不含内存流。
+- 内存预览只缓存已编码的 RGB / Alpha。改尺寸或编码且没有可用的无损原图时，需要重新回放。`cache.reused.identical_stream` 记录同一事件、资源和显示规格下的复用次数；`identical_png` 和 `identical_tga` 记录文件内容相同时的复用次数。
 - `none` 和 `shared` 下，已为差分取得的单层、单 mip、单采样 RG8 / RGBA8 / BGRA8 纹理，若 DDS 确认为紧密排列的 UNORM，直接用原生像素生成预览；共享目录按需无损编码 PNG。浮点、压缩、打包、sRGB、深度或布局不符时不做这个转换。没有要求差分的普通输入不为此多导出 DDS。差分始终比较原生通道位。
 
 两种报告均可重复传 `--details` 合入同一捕获的 inspect 回执。指定效果优先用 `region`：每个关键 EID 单独一个节点，交错绘制分列节点，别扩大 range 凑连续区间。局部只核对指定事件，不计全帧缺失。整帧 `frame` 才统计全帧动作范围。

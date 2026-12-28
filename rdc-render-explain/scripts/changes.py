@@ -61,7 +61,7 @@ def trim_recent(recent, previous, eid):
             recent.pop(key).unlink()
 
 
-async def prefetch_planes(query, directory, previous, eid, rids, sources, recent, *, previews=None):
+async def prefetch_planes(query, directory, previous, eid, rids, sources, recent, *, previews=None, on_stream=None):
     """Position once per event for native MRT/depth snapshots. Never batch across a draw."""
     if not rids or len(rids) < 2 and not previews:
         return []
@@ -77,7 +77,7 @@ async def prefetch_planes(query, directory, previous, eid, rids, sources, recent
         if files and previews:
             files.extend(await previews(event))
         if len(files) > 1:
-            for rid, path in await export_textures(query, event, files, batches_only=True):
+            for rid, path in await export_textures(query, event, files, batches_only=True, on_stream=on_stream):
                 if path.suffix == ".dds":
                     recent[event, rid] = path
                 else:

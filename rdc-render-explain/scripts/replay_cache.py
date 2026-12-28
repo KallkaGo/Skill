@@ -44,6 +44,7 @@ class ReplayCache:
         self.requests = 0
         self.texture_batches = Counter()
         self.texture_formats = Counter()
+        self.memory_previews = 0
         self.wait_ns = Counter()
         self.texture_bytes = Counter()
         self._last_blocks = {}
@@ -85,6 +86,7 @@ class ReplayCache:
         self.requests = 0
         self.texture_batches.clear()
         self.texture_formats.clear()
+        self.memory_previews = 0
         self.hits.clear()
         self.fresh.clear()
         self.wait_ns.clear()
@@ -269,6 +271,8 @@ class ReplayCache:
             singles = items - sum(size * count for (_, size), count in self.texture_batches.items())
             result["texture_exports"] = dict(items=items, calls=singles + batches, batches=batches, singles=singles)
             result["texture_formats"] = dict(self.texture_formats)
+            if self.memory_previews:
+                result["memory_previews"] = self.memory_previews
         return result
 
     def work(self):
@@ -322,6 +326,7 @@ class ReplayCache:
         if name == "export_textures":
             self.texture_batches[batch_format(args["items"]), cost] += 1
             self.texture_formats.update(item["format"] for item in args["items"])
+            self.memory_previews += sum("preview_id" in item for item in args["items"])
         elif name == "export_texture":
             self.texture_formats[args.get("format", "PNG")] += 1
 

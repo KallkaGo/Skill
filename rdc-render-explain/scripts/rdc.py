@@ -41,7 +41,7 @@ from sources import complete_sources, local_receipts, merge_details, report_bran
 from study import (Study, apply_study, confirm_operations, fill_operations, fill_study_facts,
                    inventory, locate, preview_hints, same_inputs,
                    series_notes, sheet, study_rows, study_scope, write_text)
-from texture_exports import cached_preview, export_textures, temporary_preview
+from texture_exports import MemoryPreview, cached_preview, export_textures, temporary_preview
 from upstream import needs_detail, walk
 
 
@@ -352,7 +352,10 @@ def cached_surface(cache, event, rid, info, directory, index, *, origin=None):
     if _source_ext(info) == "png":
         source = origin or event
         fmt = cached_preview(cache, source, rid)
-        if fmt and (origin or fmt == "TGA"):
+        if fmt == "TGA":
+            # Older caches stored raw previews. Decode in memory, never recreate the file.
+            return MemoryPreview(info, cache.get("export_texture", dict(event_id=source, resource_id=rid, format=fmt)))
+        if fmt and origin:
             path = directory / f"preview-{index}.{fmt.lower()}"
             if cache.restore_texture(dict(event_id=source, resource_id=rid, format=fmt), path):
                 return path
@@ -433,15 +436,17 @@ async def export_source(query, eid, rid, directory, index, info, *, temporary=Fa
         if path:
             return path
     path = _source_path(directory, index, eid, info)
+    if temporary and path.suffix == ".png" and await supports(query, "export_textures", "export_textures_memory_v1"):
+        path = MemoryPreview(info)
     await export_textures(query, eid, [(rid, path)])
     return path
 
 
-async def export_previews(query, eid, files, *, shared):
+async def export_previews(query, eid, files, *, shared, on_stream=None):
     if not files:
         return
     if not shared:
-        await export_textures(query, eid, files)
+        await export_textures(query, eid, files, on_stream=on_stream)
         return
     # Keep partial exports out of the shared media directory, including on another drive.
     with replay_folder(files[0][1].parent) as tmp:
@@ -454,6 +459,13 @@ async def export_previews(query, eid, files, *, shared):
 def open_source(path, info):
     from PIL import Image
 
+    if isinstance(path, MemoryPreview):
+        with path:
+            image = Image.open(path, formats=["TGA"])
+            if image.size != (info["width"], info["height"]):
+                raise ValueError("Preview and base mip dimensions differ")
+            image.load()
+            return image
     if path.suffix == ".tga":
         # A solid RLE image from SaveTexture can occupy just 23 bytes. Pillow
         # probes a 26-byte optional footer; BytesIO clamps that seek to the start.
@@ -854,7 +866,7 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     proposals = None
     masks, infos, dds, changes = {}, {}, {}, {}
     recent = {}
-    hints, early = {}, {}
+    hints, early, streamed = {}, {}, {}
     traces = {} if traces is None else dict(traces)
     covered_ranges = _merge_ranges(raw_ranges)
 
@@ -876,7 +888,7 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     async def schedule(path, info, event, rid, thumb, key, shared_png=None):
         nonlocal executor, defer_images
         pictures[key] = None
-        if media_mode == "none" and cache and path.suffix in (".png", ".tga"):
+        if media_mode == "none" and cache and not isinstance(path, MemoryPreview) and path.suffix in (".png", ".tga"):
             # Only identical encoded source bytes prove reuse, not a matching DDS.
             fmt = path.suffix[1:].upper()
             blocks = cache.preview_identity(event, rid, fmt)
@@ -911,12 +923,13 @@ async def _build(query, spec, output, selection, index, programs, details, trace
         async def previews(event):
             if not await supports(query, "export_textures", "export_textures_tga_v1"):
                 return []
+            memory = await supports(query, "export_textures", "export_textures_memory_v1")
             files = []
             for rid, (pair, thumb, binding) in hints[eid].items():
                 if event == previous and not (pair and rid in needed):
                     continue
                 info = infos.get(rid) or binding
-                if (not info or (event, rid) in early or _source_ext(info) == "dds"
+                if (not info or (event, rid) in early or (event, rid) in streamed or _source_ext(info) == "dds"
                         or rid in needed and preview_code(info) or cached_preview(cache, event, rid)):
                     continue
                 if thumb and max(info["width"], info["height"]) <= thumb:
@@ -925,11 +938,17 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 if warm_preview(cache, key, event, rid, info):
                     continue
                 jobs[event, rid] = (info, thumb, key)
-                files.append((rid, scratch / f"preview-{event}-{secrets.token_hex(6)}.tga"))
+                files.append((rid, MemoryPreview(info) if memory else
+                              scratch / f"preview-{event}-{secrets.token_hex(6)}.tga"))
             return files
 
+        async def consume(event, rid, stream):
+            info, thumb, key = jobs[event, rid]
+            streamed[event, rid] = tuple(key)
+            await schedule(stream, info, event, rid, thumb, tuple(key))
+
         saved = await prefetch_planes(query, scratch, previous, eid, needed, dds, recent,
-                                      previews=previews if hints.get(eid) else None)
+                                      previews=previews if hints.get(eid) else None, on_stream=consume)
         for event, rid, path in saved:
             info, thumb, key = jobs[event, rid]
             early[event, rid] = path
@@ -1184,6 +1203,7 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     all_export_eids = sorted(set(by_eid_plan) | mesh_eids)
     for event in all_export_eids:
         files, previews = [], []
+        streams = {}
         for idx, rid, key in by_eid_plan.get(event, ()):
             info = infos[rid]
             if spec["mode"] == "mark" and info.get("ms_samples", 1) > 1:
@@ -1192,6 +1212,13 @@ async def _build(query, spec, output, selection, index, programs, details, trace
             if thumb and max(info["width"], info["height"]) <= thumb:
                 thumb = None
             ckey = tuple(picture_key(event, rid, info, thumb, image_format))
+            # Binding hints may lack mip/array counts. At the very same event, a
+            # matching base view and resolution already have the correct encoding.
+            prior = streamed.get((event, rid))
+            if prior and prior != ckey and prior[:10] == ckey[:10]:
+                duplicates[ckey] = prior, event, "stream"
+                requested[key] = ckey
+                continue
             if ckey in pictures:
                 requested[key] = ckey
                 continue
@@ -1230,12 +1257,20 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 if path is None:
                     path = shared_png or _source_path(media, idx, event, info)
                     if media_mode == "none":
-                        path = await temporary_preview(query, event, rid, path)
+                        path = await temporary_preview(query, event, rid, path, info)
                     files.append((rid, path))
                     shared_png = None
+                    if isinstance(path, MemoryPreview):
+                        streams[rid] = thumb, ckey
+                        requested[key] = ckey
+                        continue
             previews.append((rid, key, ckey, cached_pic, path, thumb, shared_png))
 
-        await export_previews(query, event, files, shared=media_mode == "shared")
+        async def consume(event, rid, stream):
+            thumb, ckey = streams[rid]
+            await schedule(stream, infos[rid], event, rid, thumb, ckey)
+
+        await export_previews(query, event, files, shared=media_mode == "shared", on_stream=consume)
         for rid, key, ckey, cached_pic, path, thumb, shared_png in previews:
             if path is not None and path.suffix == ".dds":
                 dds[event, rid] = path
@@ -1266,8 +1301,9 @@ async def _build(query, spec, output, selection, index, programs, details, trace
         pic = pictures[origin]
         if origin != ckey:
             pic = dict(pic, eid=event)
-            cache.put("report_png", ckey, pic)
-            cache.hits["identical_" + fmt.lower()] += 1
+            if cache:
+                cache.put("report_png", ckey, pic)
+                cache.hits["identical_" + fmt.lower()] += 1
         images[key] = pic
 
     for key, origin in aliases.items():
