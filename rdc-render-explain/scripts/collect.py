@@ -146,7 +146,7 @@ def _changed_point(mask):
             return left+x, y
 
 
-async def _deltas(query, row, node, events, coverage, info_for, compare, proven):
+async def _deltas(query, row, node, events, coverage, info_for, compare, proven, prepare=None):
     """Auto comparisons are optional. Explicit before/isolate and interval sliders stay untouched."""
     if row["type"] != "Draw":
         return
@@ -165,24 +165,42 @@ async def _deltas(query, row, node, events, coverage, info_for, compare, proven)
     except FusionError as exc:
         row["_issues"].update(dict.fromkeys((r for _, r in wanted), str(exc)[:200]))
         return
-    for slot, rid in wanted:
-        if not previous:
-            row["_issues"][rid] = "未找到可对照的紧邻动作"
-            continue
-        if list(slots.values()).count(rid) > 1:
-            row["_issues"][rid] = "多附件共用资源，无法区分写入视图"
-            continue
-        try:
-            info = await info_for(eid, rid)
-            if not _plain(info):
-                row["_issues"][rid] = "非单层、单 mip、单采样的 2D 目标，需指定子资源"
+    # Keep the original per-attachment order when a small budget could run out mid-draw.
+    cache = getattr(query, "cache", None)
+    batch = prepare and cache and previous and len(wanted) > 1 and (
+        cache.query_limit is None or cache.query_limit - cache.work()["spent"] >= 3 * len(wanted))
+    step = len(wanted) if batch else 1
+    for start in range(0, len(wanted), step):
+        ready = []
+        for slot, rid in wanted[start:start+step]:
+            if not previous:
+                row["_issues"][rid] = "未找到可对照的紧邻动作"
                 continue
-            delta = await compare(eid, rid, previous, info)
-            row.setdefault("_deltas", {})[slot] = dict(deltaFrom=previous, change=delta)
-        except SessionFailure:
-            raise
-        except (UnsupportedComparison, FusionError, ValueError) as exc:
-            row["_issues"][rid] = "缺少可用的原生差分：" + str(exc)[:160]
+            if list(slots.values()).count(rid) > 1:
+                row["_issues"][rid] = "多附件共用资源，无法区分写入视图"
+                continue
+            try:
+                info = await info_for(eid, rid)
+                if not _plain(info):
+                    row["_issues"][rid] = "非单层、单 mip、单采样的 2D 目标，需指定子资源"
+                    continue
+                ready.append((slot, rid, info))
+            except SessionFailure:
+                raise
+            except (UnsupportedComparison, FusionError, ValueError) as exc:
+                row["_issues"][rid] = "缺少可用的原生差分：" + str(exc)[:160]
+        if len(ready) > 1:
+            failed = await prepare(eid, previous, ready)
+            row["_issues"].update(failed)
+            ready = [item for item in ready if item[1] not in failed]
+        for slot, rid, info in ready:
+            try:
+                delta = await compare(eid, rid, previous, info)
+                row.setdefault("_deltas", {})[slot] = dict(deltaFrom=previous, change=delta)
+            except SessionFailure:
+                raise
+            except (UnsupportedComparison, FusionError, ValueError) as exc:
+                row["_issues"][rid] = "缺少可用的原生差分：" + str(exc)[:160]
 
 
 def _plans(active, anchors, proven):
@@ -277,7 +295,7 @@ def _choose(rid, end, writers, consumers, rows, traces, infos, selection, masks,
 
 
 async def supplement(query, active, anchors, traces, spec, programs, rows, coverage,
-                     selection, infos, masks, compare, *, study=None, all_deltas=False):
+                     selection, infos, masks, compare, *, study=None, all_deltas=False, prepare_deltas=None):
     """Collect local evidence and only those upstream samples the report will actually use."""
     async def info_for(eid, rid):
         if rid not in infos:
@@ -291,7 +309,7 @@ async def supplement(query, active, anchors, traces, spec, programs, rows, cover
     for row in active:
         row["_issues"] = {}
         await _deltas(query, row, anchors[row["eid"]], events, coverage, info_for, compare,
-                      {} if all_deltas else proven)
+                      {} if all_deltas else proven, prepare_deltas)
         audit = None
         if study and "in_tex" in row["bound"].get("truncated_fields", ()):
             audit = study.descriptors[str(row["eid"])] = dict(pages=[])

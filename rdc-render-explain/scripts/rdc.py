@@ -15,7 +15,8 @@ import secrets
 import shutil
 import tempfile
 import time
-from collections import Counter
+import zlib
+from collections import Counter, deque
 from pathlib import Path
 
 from changes import UnsupportedComparison, change_masks, preview_surface
@@ -26,13 +27,13 @@ from diagnostics import diagnose, needs_state
 from draw_io import assess, scope
 from effect_focus import prepare_focus
 from fusion import (FusionError, RestartAnalysis, SessionFailure, actions, check_view, connect, identity,
-                    inspect_bindings, read_many, samples, scan, selected_actions, trace, unwrap)
+                    inspect_bindings, read_many, samples, scan, selected_actions, supports, trace, unwrap)
 from mesh import export_projection
 from overview import (FULL_FRAME, empty_work, first_look_node, frame_events, mrt_unwritten_reason, overview,
                       rid_may_be_written, selected_rows)
 from pixels import index_trace
 from readings import STAGES, attach_programs, programs_from, reading, shader_digest, shaders
-from replay_cache import ReplayCache
+from replay_cache import ReplayCache, export_group
 from sources import complete_sources, local_receipts
 from study import Study, apply_study, inventory, locate, same_inputs, sheet, study_rows, write_text
 from upstream import needs_detail, walk
@@ -287,6 +288,12 @@ def encoded(image, *, fmt="png"):
         image.save(out, format="WEBP", quality=88, method=1)
         return "data:image/webp;base64," + base64.b64encode(out.getbuffer()).decode("ascii")
     image.save(out, format="PNG", compress_level=3 if image.mode == "RGB" else 6)
+    if image.mode == "P" and out.tell() > 4096:
+        # Sparse change masks favour runs, but patterned masks can favour ordinary deflate.
+        runs = io.BytesIO()
+        image.save(runs, format="PNG", compress_level=6, compress_type=zlib.Z_RLE)
+        if runs.tell() < out.tell():
+            out = runs
     if fmt == "webp" and image.mode == "L" and out.tell() > 256:
         # Alpha is an independent data plane, never a lossy colour preview.
         lossless = io.BytesIO()
@@ -319,11 +326,14 @@ def cached_surface(cache, event, rid, info, directory, index):
     code = preview_code(info)
     if not cache or not code:
         return None
-    raw = cache.get("export_texture", dict(event_id=event, resource_id=rid, format="DDS"))
-    if raw and preview_surface(raw[:148], len(raw), (info["width"], info["height"]), code):
-        path = directory / f"native-{index}.dds"
-        path.write_bytes(raw)
+    path = directory / f"native-{index}.dds"
+    if not cache.restore_texture(dict(event_id=event, resource_id=rid, format="DDS"), path):
+        return None
+    with path.open("rb") as fp:
+        header = fp.read(148)
+    if preview_surface(header, path.stat().st_size, (info["width"], info["height"]), code):
         return path
+    path.unlink()
 
 
 def uint_image(path, info):
@@ -398,9 +408,13 @@ async def _export_to_path(query, eid, rid, dest, info, *, atomic=False):
         raise
 
 
-async def export_source(query, eid, rid, directory, index, info):
+def source_path(eid, directory, index, info):
     _, ext = _source_ext(info)
-    path = directory / f"{index:03d}-eid{eid}.{ext}"
+    return directory / f"{index:03d}-eid{eid}.{ext}"
+
+
+async def export_source(query, eid, rid, directory, index, info):
+    path = source_path(eid, directory, index, info)
     return await _export_to_path(query, eid, rid, path, info)
 
 
@@ -519,10 +533,14 @@ def picture_sizes(nodes, selection):
     return sizes
 
 
-async def comparison(query, directory, pic, previous, dds, masks, cache, *, keep_code=None, recent=None):
+def _mask_key(pic, previous):
     from PIL import __version__ as pillow
 
-    key = [2, pillow, previous, pic["eid"], pic["rid"], pic["fmt"], pic["width"], pic["height"], pic["ms"]]
+    return [2, pillow, previous, pic["eid"], pic["rid"], pic["fmt"], pic["width"], pic["height"], pic["ms"]]
+
+
+async def comparison(query, directory, pic, previous, dds, masks, cache, *, keep_code=None, recent=None):
+    key = _mask_key(pic, previous)
     record = cache.get("change_masks", key) if cache else None
     if cache and record is None:
         record = cache.get("change_masks", [1, *key[1:]])  # Legacy LA masks need no replay.
@@ -698,12 +716,42 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     recent = {}
     traces = {} if traces is None else dict(traces)
     covered_ranges = _merge_ranges(raw_ranges)
+
+    def surface(eid, rid, info):
+        return dict(eid=eid, rid=rid, width=info["width"], height=info["height"],
+                    fmt=info["format"], ms=info.get("ms_samples", 1))
+
+    async def prepare_deltas(eid, previous, ready):
+        # Only stage simultaneous colour attachments. The depth pass has its own evidence order.
+        needed, failed = [], {}
+        for _, rid, info in ready:
+            key = _mask_key(surface(eid, rid, info), previous)
+            if ((f"{previous}/{rid}", f"{eid}/{rid}") not in changes
+                    and not cache.contains("change_masks", key)
+                    and not cache.contains("change_masks", [1, *key[1:]])):
+                needed.append(rid)
+        for event in (previous, eid):
+            targets = [(rid, scratch / f"mrt-{event}-{secrets.token_hex(6)}.dds") for rid in needed
+                       if rid not in failed and (event, rid) not in dds and (event, rid) not in recent
+                       and not cache.contains("export_texture", dict(event_id=event, resource_id=rid, format="DDS"))]
+            if len(targets) > 1:
+                try:
+                    # This connection can still be lazy when bindings came from the scan.
+                    if not await supports(query, "export_textures", "export_textures_v1"):
+                        return failed
+                    await export_group(query, event, "DDS", targets)
+                    recent.update({(event, rid): path for rid, path in targets})
+                except SessionFailure:
+                    raise
+                except FusionError as exc:
+                    failed.update({rid: f"E{event} 原生差分批量导出失败：{str(exc)[:160]}" for rid, _ in targets})
+        return failed
+
     async def compare(eid, rid, previous, info):
         pair = f"{previous}/{rid}", f"{eid}/{rid}"
         if pair in changes:
             return changes[pair]
-        pic = dict(eid=eid, rid=rid, width=info["width"], height=info["height"],
-                   fmt=info["format"], ms=info.get("ms_samples", 1))
+        pic = surface(eid, rid, info)
         code = preview_code(info) if media_mode != "full" else None
         changes[pair] = await comparison(query, scratch, pic, previous, dds, masks, cache,
                                          keep_code=code, recent=recent)
@@ -717,7 +765,8 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     if source_options is not None:
         async def collect(active, anchors):
             await supplement(query, active, anchors, traces, spec, programs, rows, covered_ranges,
-                             selection, infos, masks, compare, study=study, all_deltas=all_deltas)
+                             selection, infos, masks, compare, study=study, all_deltas=all_deltas,
+                             prepare_deltas=prepare_deltas if cache else None)
 
         details, proposals, stats = await complete_sources(
             query, cache, spec, rows, details, traces, supplement=collect, **source_options)
@@ -901,13 +950,37 @@ async def _build(query, spec, output, selection, index, programs, details, trace
 
     mesh_by_eid = {}
     workers = min(4, max(1, (os.cpu_count() or 2)))
-    encode_tasks = []
+    # Keep one CPU decoder overlapping the next native save, never an entire burst of large images.
+    batching = "export_textures_v1" in getattr(getattr(query, "live", None), "features", ())
+    if batching:
+        workers = 1
+    encode_tasks = deque()
+    defer_images = batching and study and cache and cache.db is not None
+    stored = {}
+    png_sources, duplicate_previews = {}, {}
+
+    async def finish_image():
+        key, ckey, cached_pic, fut = encode_tasks.popleft()
+        if cached_pic is not None or key in duplicate_previews:
+            images[key] = cached_pic
+            return
+        pic = await fut
+        if cache:
+            cache.put("report_png", ckey, pic)
+        if defer_images:
+            # Don't retain the whole encoded report alongside the GUI's full-size render targets.
+            stored[key] = ckey
+            images[key] = None
+        else:
+            images[key] = pic
+
     with ThreadPoolExecutor(max_workers=workers) as executor:
         by_eid_plan = {}
         for idx, (event, rid, key) in enumerate(planned, 1):
             by_eid_plan.setdefault(event, []).append((idx, rid, key))
         all_export_eids = sorted(set(by_eid_plan) | mesh_eids)
         for event in all_export_eids:
+            exports, ready = {}, []
             for idx, rid, key in by_eid_plan.get(event, ()):
                 info = infos[rid]
                 if spec["mode"] == "mark" and info.get("ms_samples", 1) > 1:
@@ -920,7 +993,8 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 shared_png = None
                 path = dds.get((event, rid))
                 if media_mode == "full":
-                    path = await export_source(query, event, rid, ensure_media(), idx, info)
+                    path = source_path(event, ensure_media(), idx, info)
+                    exports.setdefault(_source_ext(info)[0], []).append((rid, path))
                 elif media_mode == "shared":
                     _, ext = _source_ext(info)
                     slug = _SAFE_SLUG.sub("_", rid).strip("_") or "res"
@@ -936,12 +1010,30 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                         path = await _export_to_path(query, event, rid, shared_png, info, atomic=True)
                         shared_png = None
                     elif path is None:
-                        path = await export_source(query, event, rid, media, idx, info)
+                        path = source_path(event, media, idx, info)
+                        exports.setdefault(_source_ext(info)[0], []).append((rid, path))
+                ready.append((rid, key, ckey, cached_pic, path, thumb, shared_png))
+            for fmt, targets in exports.items():
+                await export_group(query, event, fmt, targets)
+            for rid, key, ckey, cached_pic, path, thumb, shared_png in ready:
+                if len(encode_tasks) >= 8:
+                    await finish_image()
+                info = infos[rid]
                 if path is not None and path.suffix == ".dds":
                     dds[event, rid] = path
                 if cached_pic is not None:
                     encode_tasks.append((key, ckey, cached_pic, None))
                 else:
+                    if media_mode == "none" and cache and path.suffix == ".png":
+                        # Compare the actual PNG, never infer its bytes from a separate DDS replay.
+                        blocks = cache.png_identity(event, rid)
+                        if blocks:
+                            identity = blocks, tuple(picture_key(0, rid, info, thumb, image_format))
+                            origin = png_sources.setdefault(identity, key)
+                            if origin != key:
+                                duplicate_previews[key] = origin, event, ckey
+                                encode_tasks.append((key, ckey, None, None))
+                                continue
                     fut = asyncio.get_running_loop().run_in_executor(
                         executor, encode_source, path, info, event, rid, thumb, image_format, shared_png)
                     encode_tasks.append((key, ckey, None, fut))
@@ -954,14 +1046,16 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 if proj is not None:
                     mesh_by_eid[event] = proj
 
-        for key, ckey, cached_pic, fut in encode_tasks:
-            if cached_pic is not None:
-                images[key] = cached_pic
-            else:
-                pic = await fut
-                if cache:
-                    cache.put("report_png", ckey, pic)
-                images[key] = pic
+        while encode_tasks:
+            await finish_image()
+
+    for key, ckey in stored.items():
+        images[key] = cache._read("report_png", ckey)
+
+    for key, (origin, event, ckey) in duplicate_previews.items():
+        images[key] = dict(images[origin], eid=event)
+        cache.put("report_png", ckey, images[key])
+        cache.hits["identical_png"] += 1
 
     for key, origin in aliases.items():
         while origin in aliases:

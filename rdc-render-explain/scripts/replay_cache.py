@@ -10,14 +10,58 @@ from pathlib import Path
 
 from fusion import (FusionError, QueryLimit, Recovery, SessionFailure, StaleEvidence,
                     binding_packet, check_batch, check_usage, checked_binding,
-                    replay_epoch, timeline_cursor, timeline_mode, unwrap, valid_stage)
+                    replay_epoch, supports, timeline_cursor, timeline_mode, unwrap, valid_stage)
 
 READS = {"list_backend_tools", "list_draws", "get_bindings", "get_bound_textures", "get_texture_info",
          "get_shader_info", "get_buffer_contents", "pick_pixel", "pixel_history", "find_draws_by_resource"}
 
+# Leave room for a row header within eight 32 KiB pages. Blocks are immutable:
+# any event can reference them directly without replaying a chain of deltas.
+BLOCK_SIZE = 255 * 1024
+BLOCK_INDEX = "texture_blocks:1"
+
+
+def texture_key(args):
+    return {k: v for k, v in args.items() if k not in ("output_path", "compute_hash")}
+
 
 def cacheable(name, args):
     return name in READS or (name == "call_backend_tool" and args.get("tool_name") == "inspect_texture_usage")
+
+
+async def export_group(query, eid, fmt, targets):
+    """Use the existing per-file cache before probing the live GUI for batch support."""
+    cache = getattr(query, "cache", None)
+    pending = []
+    for rid, path in targets:
+        item = dict(resource_id=rid, format=fmt, output_path=str(path.absolute()))
+        if cache and cache.contains("export_texture", dict(event_id=eid, resource_id=rid, format=fmt)):
+            await query("export_texture", event_id=eid, **item, compute_hash=False)
+        else:
+            pending.append(item)
+    batched = len(pending) > 1 and await supports(query, "export_textures", "export_textures_v1")
+    for start in range(0, len(pending), 8):
+        group = pending[start:start+8]
+        if batched and len(group) > 1:
+            # An export is not a read: never retry after a missing or malformed reply.
+            result = unwrap(await query("export_textures", event_id=eid, items=group))
+            images = result.get("items") if isinstance(result, dict) else None
+            if not isinstance(images, list) or len(images) != len(group):
+                raise FusionError(f"E{eid}: incomplete export_textures response")
+            for item, image in zip(group, images):
+                path = Path(item["output_path"])
+                if (not isinstance(image, dict) or image.get("error") or image.get("format") != fmt
+                        or image.get("rid") != item["resource_id"] or not image.get("path")
+                        or not path.is_file() or not path.stat().st_size or not path.samefile(image["path"])):
+                    raise FusionError(f"E{eid}: wrong {fmt} export for {item['resource_id']}")
+            if cache and cache.db is not None:
+                cache.save_textures(eid, group)
+        else:
+            for item in group:
+                image = unwrap(await query("export_texture", event_id=eid, **item, compute_hash=False))
+                path = Path(item["output_path"])
+                if not path.is_file() or not path.samefile(image["path"]) or image.get("rid") != item["resource_id"]:
+                    raise ValueError(f"E{eid}: wrong image for {item['resource_id']}")
 
 
 class ReplayCache:
@@ -29,6 +73,9 @@ class ReplayCache:
         self.fresh = Counter()
         self.requests = 0
         self.wait_ns = Counter()
+        self.texture_batches = Counter()
+        self.texture_bytes = Counter()
+        self._last_blocks = {}
         self.query_limit = None
         self.query_start = 0
         self.skipped = Counter()
@@ -46,6 +93,8 @@ class ReplayCache:
                 self.db.execute("PRAGMA page_size=32768")
             self.db.execute("CREATE TABLE IF NOT EXISTS records (scope TEXT, key TEXT, value BLOB, "
                             "PRIMARY KEY(scope, key)) WITHOUT ROWID")
+            self.db.execute("CREATE TABLE IF NOT EXISTS texture_blocks (id INTEGER PRIMARY KEY, "
+                            "scope TEXT, rid TEXT, data BLOB NOT NULL)")
             generation = self._read("active_generation", {})
             if generation is not None:
                 if type(generation) is not int or generation < 1:
@@ -66,6 +115,9 @@ class ReplayCache:
         self.hits.clear()
         self.fresh.clear()
         self.wait_ns.clear()
+        self.texture_batches.clear()
+        self.texture_bytes.clear()
+        self._last_blocks.clear()
         self.query_limit = None
         self.query_start = 0
         self.skipped.clear()
@@ -83,6 +135,84 @@ class ReplayCache:
             kind += ":2"
         return self.scope, json.dumps([kind, params], sort_keys=True, separators=(",", ":"))
 
+    def contains(self, kind, params):
+        # Don't hydrate a full DDS blob just to decide which exports are required.
+        if kind == "export_texture" and self.contains(BLOCK_INDEX, params):
+            return True
+        return self.db is not None and self.db.execute(
+            "SELECT 1 FROM records WHERE scope=? AND key=?", self._key(kind, params)).fetchone() is not None
+
+    def save_textures(self, eid, items):
+        """Commit one validated export batch. Retain only block IDs between events."""
+        latest = {}
+        sizes = Counter()
+        with self.db:
+            for item in items:
+                rid, fmt = item["resource_id"], item.get("format")
+                params = dict(texture_key(item), event_id=eid)
+                previous = self._last_blocks.get((rid, fmt), ())
+                ids = []
+                length = 0
+                with Path(item["output_path"]).open("rb") as src:
+                    while data := src.read(BLOCK_SIZE):
+                        length += len(data)
+                        i = len(ids)
+                        if i < len(previous) and self.db.execute(
+                                "SELECT 1 FROM texture_blocks WHERE id=? AND data=?",
+                                (previous[i], data)).fetchone():
+                            ids.append(previous[i])
+                            sizes["shared"] += len(data)
+                        else:
+                            ids.append(self.db.execute(
+                                "INSERT INTO texture_blocks(scope,rid,data) VALUES (?,?,?)",
+                                (self.scope, rid, data)).lastrowid)
+                if not length:
+                    raise FusionError(f"E{eid}: empty {fmt} export for {rid}")
+                self.db.execute("INSERT OR REPLACE INTO records VALUES (?, ?, ?)",
+                                (*self._key(BLOCK_INDEX, params), json.dumps([length, ids])))
+                latest[rid, fmt] = tuple(ids)
+                sizes["raw"] += length
+        self._last_blocks.update(latest)
+        self.texture_bytes.update(sizes)
+
+    def _blocks(self, params, index):
+        remaining, ids = index
+        for row in ids:
+            hit = self.db.execute("SELECT data FROM texture_blocks WHERE id=? AND scope=? AND rid=?",
+                                  (row, self.scope, params["resource_id"])).fetchone()
+            if not hit or len(hit[0]) != min(BLOCK_SIZE, remaining):
+                raise ValueError("Missing or invalid cached texture block")
+            remaining -= len(hit[0])
+            yield hit[0]
+        if remaining or not ids:
+            raise ValueError("Incomplete cached texture")
+
+    def _texture(self, params):
+        index = self._read(BLOCK_INDEX, params)
+        if index is not None:
+            return self._blocks(params, index)
+        # Existing tasks store each entire file under its original key.
+        data = self._read("export_texture", params)
+        return (data,) if data is not None else None
+
+    def restore_texture(self, params, dest):
+        chunks = self._texture(params)
+        if chunks is None:
+            return False
+        fp = dest.open("xb")
+        try:
+            with fp:
+                fp.writelines(chunks)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+        self.hits["export_texture"] += 1
+        return True
+
+    def png_identity(self, eid, rid):
+        index = self._read(BLOCK_INDEX, dict(event_id=eid, resource_id=rid, format="PNG"))
+        return tuple(index[1]) if index else None
+
     def _read(self, kind, params, *, legacy=False):
         if self.db is None:
             return None
@@ -93,7 +223,11 @@ class ReplayCache:
         return None
 
     def get(self, kind, params):
-        value = self._read(kind, params)
+        if kind == "export_texture":
+            chunks = self._texture(params)
+            value = b"".join(chunks) if chunks is not None else None
+        else:
+            value = self._read(kind, params)
         if value is None and self.db is not None and kind in ("get_bindings", "get_bound_textures"):
             # V1 split the packet before checking the seek. Never adopt a stage
             # without its original, independently confirmed base packet.
@@ -138,16 +272,22 @@ class ReplayCache:
             value = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         # Commit each page so a failed continuation does not discard its prefix.
         with self.db:
+            if kind == "export_texture":
+                self.db.execute("DELETE FROM records WHERE scope=? AND key=?", self._key(BLOCK_INDEX, params))
             self.db.execute("INSERT OR REPLACE INTO records VALUES (?, ?, ?)",
                             (*self._key(kind, params), value))
 
     def invalidate(self, kind, params):
         if self.db is not None:
             with self.db:
+                if kind == "export_texture":
+                    self.db.execute("DELETE FROM records WHERE scope=? AND key=?", self._key(BLOCK_INDEX, params))
                 self.db.execute("DELETE FROM records WHERE scope=? AND key=?", self._key(kind, params))
 
     def stats(self):
         return dict(enabled=self.db is not None, requests=self.requests, hits=sum(self.hits.values()),
+                    texture_batches=dict(self.texture_batches),
+                    texture_bytes=dict(self.texture_bytes),
                     reused=dict(self.hits), fetched=dict(self.fresh),
                     wait_ms={k: round(v / 1_000_000, 1) for k, v in self.wait_ns.most_common()})
 
@@ -186,8 +326,12 @@ class ReplayCache:
     def _charge(self, name, args, *, reserve=0):
         key = args["tool_name"] if name == "call_backend_tool" else name
         cost = len(args["points"]) if self.query_limit is not None and name == "probe_pixels" else 1
+        if name == "export_textures":
+            key, cost = "export_texture", len(args["items"])
         self.check_budget(key, cost, reserve=reserve)
         self.fresh[key] += cost
+        if name == "export_textures":
+            self.texture_batches[f"{args['items'][0]['format']}:{cost}"] += 1
 
     def _remember(self, name, args, value, *, scan=False):
         if self.db is None or not isinstance(value, dict) or value.get("ok") is False:
@@ -367,6 +511,8 @@ class ReplayCache:
             label = name
             if name == "export_texture" and args.get("format"):
                 label += ":" + args["format"]
+            elif name == "export_textures":
+                label = "export_texture:" + args["items"][0]["format"]
             elif name == "batch_query":
                 tools = {q["arguments"].get("tool_name", q["tool"]) for q in args["queries"]}
                 label += ":" + (next(iter(tools)) if len(tools) == 1 else "mixed")
@@ -385,11 +531,8 @@ class ReplayCache:
             save = cacheable(name, args)
             if name == "export_texture":
                 dest = Path(args["output_path"])
-                key = {k: v for k, v in args.items() if k not in ("output_path", "compute_hash")}
-                data = self.get(name, key)
-                if data is not None:
-                    with dest.open("xb") as fp:
-                        fp.write(data)
+                key = texture_key(args)
+                if self.restore_texture(key, dest):
                     return dict(path=str(dest), rid=args["resource_id"])
             elif save:
                 data = self.get(name, args)
@@ -404,7 +547,7 @@ class ReplayCache:
                 image = unwrap(data)
                 if not dest.samefile(image["path"]) or image["rid"] != args["resource_id"]:
                     raise FusionError("Texture export does not match request")
-                self.put(name, key, dest.read_bytes())
+                self.save_textures(args["event_id"], [args])
             return data
         query.cache = self
         query.live = request
