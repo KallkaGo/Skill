@@ -113,7 +113,10 @@ async def raw_plane(query, eid, rid, directory, size, sources, keep_code=None, *
                 raise UnsupportedComparison("isolate needs a single, tightly packed 2D target")
             yield f, stride, layout
         # Only a successfully compared, unambiguous UNORM surface can double as a preview.
-        if temporary and keep_code and preview_surface(header, path.stat().st_size, size, keep_code):
+        if (keep_code and (eid, rid) not in sources
+                and preview_surface(header, path.stat().st_size, size, keep_code)):
+            if recent is not None:
+                recent.pop((eid, rid), None)
             sources[eid, rid] = path
             temporary = False
         elif temporary and after and recent is not None:
@@ -146,18 +149,20 @@ def difference(a, b, size, stride, parts):
 
 def packed_planes(before, after, size, stride, layout):
     """Bound native working buffers to a strip, keeping one bit per changed pixel/plane."""
-    from PIL import ImageChops
+    from PIL import Image, ImageChops
 
     width, height = size
     pitch = width * stride
-    band = max(1, (2 << 20) // pitch)
+    # Short strips keep distant changes from expanding one another's bounds.
+    band = max(1, (384 << 10) // pitch)
     row_bytes = (width + 7) // 8
     planes = dict.fromkeys(("RGB", *layout))
 
-    def store(channel, top, mask):
+    def store(channel, offset, mask):
         if planes[channel] is None:
-            planes[channel] = bytearray(height * row_bytes)
-        planes[channel][top * row_bytes:(top + mask.height) * row_bytes] = mask.tobytes()
+            planes[channel] = Image.new("L", (row_bytes, height))
+        packed = Image.frombytes("L", ((mask.width + 7) // 8, mask.height), mask.tobytes())
+        planes[channel].paste(packed, offset)
 
     for top in range(0, height, band):
         rows = min(band, height-top)
@@ -167,17 +172,31 @@ def packed_planes(before, after, size, stride, layout):
             raise ValueError("Incomplete DDS for change mask")
         if a == b:
             continue
+        # Look at every native byte before splitting packed channels. Align the
+        # left edge to a mask byte so even an odd-width crop pastes back exactly.
+        offset, region = (0, top), (width, rows)
+        if a[:stride] == b[:stride] or a[-stride:] == b[-stride:]:
+            x = Image.frombuffer("L", (pitch, rows), a, "raw", "L", 0, 1)
+            y = Image.frombuffer("L", (pitch, rows), b, "raw", "L", 0, 1)
+            left, first, right, last = ImageChops.difference(x, y).getbbox()
+            left = (left // stride) & ~7
+            right = (right + stride - 1) // stride
+            if (right - left) * (last - first) < width * rows * 0.8:
+                rect = (left * stride, first, right * stride, last)
+                a, b = x.crop(rect).tobytes(), y.crop(rect).tobytes()
+                offset, region = (left // 8, top + first), (right - left, last - first)
+            del x, y
         rgb = None
         for channel, parts in layout.items():
-            mask = difference(a, b, (width, rows), stride, parts)
+            mask = difference(a, b, region, stride, parts)
             if mask is None:
                 continue
-            store(channel, top, mask)
+            store(channel, offset, mask)
             if channel != "A":
                 rgb = mask if rgb is None else ImageChops.logical_or(rgb, mask)
         if rgb is not None:
-            store("RGB", top, rgb)
-    return planes
+            store("RGB", offset, rgb)
+    return {channel: mask.tobytes() if mask is not None else None for channel, mask in planes.items()}
 
 
 def mask_alpha(image):
@@ -207,11 +226,10 @@ async def change_masks(query, directory, pic, previous, *, sources=None, encode=
         planes = packed_planes(a, b, size, step, layout)
 
     encoded = {}
-    for ch, packed in planes.items():
-        if packed is None:
+    for ch, bits in planes.items():
+        if bits is None:
             yield ch, 0, None
             continue
-        bits = bytes(packed)
         if bits not in encoded:
             # Pillow's mode 1 row encoder zero-pads the last byte of each row.
             count = int.from_bytes(bits, "little").bit_count()

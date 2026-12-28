@@ -2,6 +2,7 @@
 import base64
 import io
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
 
 from attachments import color_target, stencil_label
@@ -506,10 +507,11 @@ def sheet(spec, output):
     cols = min(4, len(nodes))
     result = Image.new("RGB", (cols*320, ((len(nodes)+cols-1)//cols)*206), "#131821")
     draw = ImageDraw.Draw(result)
-    for i, node in enumerate(nodes):
-        left, top = i%cols*320, i//cols*206
+
+    def tile(node):
         views = [v for v in node.get("views", ()) if v.get("role") != "input"]
         label = f"E{node['eid']}"
+        image = None
         if views:
             view = next((v for v in views if v.get("change") and
                          any(count for _, count in v["change"]["planes"].values())), views[0])
@@ -521,16 +523,24 @@ def sheet(spec, output):
             if plane:
                 box = plane.getbbox()
                 image = ImageOps.fit(image, plane.size) if plane.size != image.size else image
-                image = Image.composite(image, Image.new("RGB", plane.size, "#363e49"), plane)
-                image = image.crop(box)
+                if box != (0, 0, *plane.size):
+                    image, plane = image.crop(box), plane.crop(box)
+                image = Image.composite(image, Image.new("RGB", image.size, "#363e49"), plane)
                 label += f"   #{short(view['rid'])}   delta {box[0]},{box[1]}..{box[2]},{box[3]}"
             else:
                 label += f"   #{short(view['rid'])}   cumulative"
             if view.get("flipY"):
                 image = ImageOps.flip(image)
             image = ImageOps.contain(image, (312, 176))
-            result.paste(image, (left+(320-image.width)//2, top+4+(176-image.height)//2))
-        draw.text((left+8, top+183), label, fill="#d5ecff")
+        return image, label
+
+    # Decode independent previews locally. Only the caller paints the shared sheet.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for i, (image, label) in enumerate(pool.map(tile, nodes)):
+            left, top = i%cols*320, i//cols*206
+            if image is not None:
+                result.paste(image, (left+(320-image.width)//2, top+4+(176-image.height)//2))
+            draw.text((left+8, top+183), label, fill="#d5ecff")
     with output.open("xb") as f:
         result.save(f, "PNG", compress_level=1)
 

@@ -43,7 +43,7 @@ async def _batch(query, eid, files, cache):
                 or not path.samefile(row["path"])):
             raise FusionError(f"E{eid}: wrong texture in batch for {rid}")
     if cache:
-        cache.put_textures(eid, items)
+        cache.save_textures(eid, items)
 
 
 async def export_textures(query, eid, files, *, batches_only=False):
