@@ -39,6 +39,6 @@ python -B -X utf8 "<工具>" inspect "<场景.rdc>" "<输出>/overview.json" --e
 
 - 精查报告传 `--index` 和 `--auto-io`。给锚点补读写，仅为需要解释来源的节点填 `focusSources` 或 `links`，不对整个 range 逐事件回溯。需要限定精查回执时才逐个传 `--details`。没有绑定的事件仍能展开看调用。检查覆盖统计中的遗漏、截断和零工作量。Draw、Dispatch、Copy、Clear 计入覆盖，Present 单列；核对归在 Action 中的其他重要操作，不扩大区间掩盖空白。
 - 多目标绘制逐项核对 `rt_slots` 与 PS 输出签名。绑定了 RT5、输出了 SV_Target5、实际改变了像素是三件事；结合写掩码、深度状态和前后对比解释差别。间接参数中有 0 时不要把绑定当作新增贡献。
-- 从导览打开一章，在 Flow 检查本次读写。有跨事件关系时，点蓝色 EID 跳到消费方，再沿输入回到来源。不要由实线推断上游。`why` 是分析说明，`proof` 才引用实际证据。图外来源显示在“读写详情”，不生成跳转。
+- 用回执核对本次读写和跨事件关系。读者可在 Flow 点蓝色 EID 跳到消费方，再沿输入回到来源。不要由实线推断上游。`why` 是分析说明，`proof` 才引用实际证据。图外来源显示在“读写详情”，不生成跳转。
 
 方法参考：[Bread 整帧工作流](https://github.com/Straw1997/renderdocBread/blob/3906e66b19a30521cc5f6c8f486bd43de2eb9e80/.agents/skills/renderdoc-explain-event/references/frame-rendering-flow.md)。本实现不依赖它的宿主工具。
