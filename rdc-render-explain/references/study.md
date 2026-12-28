@@ -19,7 +19,8 @@ python -B -X utf8 "<工具>" study "<场景.rdc>" --eids 41-48 53 79 --probe-eid
 
 - 差分：默认 `--diff preview` 在缩放和 WebP 编码前比较原尺寸内存预览。讲流程时，深度看灰度，模板看分区。高光截断、负值和很小的深度差异可能看不出来。只有需要精确判断时，给相关事件用 `--diff native`；`report --study` 沿用对应底稿的模式。
 
-- [算法](shader.md)：DXBC/DXIL 可传 `--ruri "<本机 Ruri DLL 或 EXE>"`。设置了 `RURI_SHADER_DECOMPILER` 时即使省略参数也会启动反编译。默认导出所选事件的有效阶段；已确定只需部分阶段可用 `--targets 48:vs 48:ps`。要求其中某支有阅读版用 `--key-shaders 48:ps`；全部指定程序完整重构用 `--readable full`。有配对符号再传 `--metadata`。
+- [算法与首次配置](shader.md#重构关键程序)：DXBC/DXIL 可传 `--ruri "<本机 Ruri DLL 或 EXE>"`。默认导出所选事件的有效阶段；已确定只需部分阶段可用 `--targets 48:vs 48:ps`。要求其中某支有阅读版用 `--key-shaders 48:ps`；全部指定程序完整重构用 `--readable full`。有配对符号再传 `--metadata`。
+- 仅取差分时，`study` 仍会因 `RURI_SHADER_DECOMPILER` 有值而启动反编译。只在本次子进程中省略该变量和 Shader 相关参数，保留用户配置。`--readable off` 只关闭阅读版，不关闭反编译。
 - 参数：有原稿时按[静态引用](shader.md#符号对照)取值，按事件看 `constantSamples` 和 `constant_gaps`。只要形状或不需常量时可加 `--no-constants`。实值缺失不能视为相同。
 - 视图：`--flip-y` 只影响输出显示，不改原始取点。默认不导出网格，用户明确需要几何投影时才加 `--mesh`。
 - 预算：`--max-queries` 默认 256 个未缓存项。局部差分和像素优先，余量用于反射和常量。按 `query_budget` 和实际缺项决定补查。

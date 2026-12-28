@@ -1,12 +1,31 @@
 # 本地运行 Ruri
 
-使用本机已经安装或构建的 Ruri CLI。保留原目录中的运行时文件和原生依赖，不要只复制 EXE。把下面的示例路径替换为实际的 **`Ruri.ShaderDecompiler.exe` 文件路径**。在 `shader-reconstruction` 目录中运行：
+## 首次配置与验证
+
+`reconstruct.py`、`readable.py prepare` 和 RDC 的 `shaders`、`study` 共用 `RURI_SHADER_DECOMPILER`。Windows 下可用 `[Environment]::GetEnvironmentVariable('RURI_SHADER_DECOMPILER', 'User')` 读取当前用户保存的路径。若进程尚未继承，用 `--ruri` 显式传入。
+
+把用户提供的完整路径赋给 `$ruri`，确认它指向 **`Ruri.ShaderDecompiler.exe` 文件**，保留同目录的运行时和原生依赖。运行 `& $ruri --help`，确认正常退出且显示 Ruri 用法。若验证失败，说明原因，请用户修正路径或安装，不写入配置。
+
+**验证通过且用户明确同意保存或更新默认路径后**，在该用户的 PowerShell 中写入并读回核对：
+
+```powershell
+$key = 'RURI_SHADER_DECOMPILER'
+if (-not $ruri -or -not (Test-Path -LiteralPath $ruri -PathType Leaf)) { throw '请先验证 Ruri 文件路径' }
+[Environment]::SetEnvironmentVariable($key, $ruri, 'User')
+if ([Environment]::GetEnvironmentVariable($key, 'User') -ne $ruri) { throw '未能保存 Ruri 路径' }
+```
+
+当前会话用 `--ruri` 立即继续。保存失败时说明本次仍可使用，但下次可能要重新指定。已打开的应用可能需要重新启动才能继承新值。
+
+## 直接运行
+
+在 `shader-reconstruction` 目录中运行。下列路径仅为示例：
 
 ```powershell
 python -B -X utf8 .\scripts\reconstruct.py ".\pixel.dxbc" ".\out\pixel" --ruri "C:\Tools\Ruri\Ruri.ShaderDecompiler.exe" --expect-stage ps
 ```
 
-如果要连续重建多个 Shader，可在当前 PowerShell 中设置环境变量。独立命令和 `rdc-render-explain` 的 `shaders`、`study` 都可读取它。显式传入的 `--ruri` 优先。
+仅供当前 PowerShell 及其子进程使用时，可临时设置：
 
 ```powershell
 $env:RURI_SHADER_DECOMPILER = 'C:\Tools\Ruri\Ruri.ShaderDecompiler.exe'

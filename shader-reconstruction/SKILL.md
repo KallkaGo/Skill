@@ -19,7 +19,9 @@ description: 用本地 Ruri 将 DXBC/DXIL 反编译为 HLSL，结合 Unity metad
 
 ## 运行 Ruri
 
-需要反编译时，把用户指定的 `Ruri.ShaderDecompiler.exe` 完整路径传给 `--ruri`。未指定时使用环境变量 `RURI_SHADER_DECOMPILER`。两者都没有或路径无效时，请用户提供本机的 EXE 文件路径，不猜安装目录。使用 DLL 时见[本地运行方式](references/ruri-runtime.md)。
+只在需要反编译时检查路径。本次指定的 `--ruri` 优先，否则读取 `RURI_SHADER_DECOMPILER`。Windows 当前进程未继承时，先查已保存的用户变量。已有可用路径就直接用。
+
+缺少有效路径时，一次问清：“请提供 `Ruri.ShaderDecompiler.exe` 的完整路径。只用这一次，还是验证后保存到你的用户环境变量，供以后自动使用？”按[本地运行说明](references/ruri-runtime.md)验证新路径或使用 DLL。只有用户明确同意才保存；只给路径时用 `--ruri` 继续，不改配置。
 
 调用 `scripts/reconstruct.py`。它从 DXBC 容器的程序块区分 SM5 字节码和 DXIL，核对可选的阶段，调用本地 Ruri，保存未经语义改写的 `shader.raw.hlsl` 和产生它的 `reconstruction.json`。运行独立二进制不需要安装 Bread、改系统配置或连接 MCP。
 

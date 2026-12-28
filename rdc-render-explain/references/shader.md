@@ -8,7 +8,9 @@
 
 需要解释算法时，由**当前 Codex** 整理决定结果的关键计算。只问绑定或哪里有变化不必重构。若找到的只是中间材质写入，沿实际消费者找到相关计算。DXBC / DXIL 反编译与重构先读本机 `shader-reconstruction/SKILL.md` 和它的 `references/readable.md`。两个 Skill 独立安装时用 `$CODEX_HOME/skills`（默认 `~/.codex/skills`）定位。脚本只做确定性工作，不会在后台另调模型。
 
-Ruri 优先用用户指定的 `--ruri` 或 `RURI_SHADER_DECOMPILER`。也可检查本机 `$env:LOCALAPPDATA\RenderDocMCPFusion\ruri\Ruri.ShaderDecompiler.exe` 是否存在。已有匹配的完整源码或非 DX 字节码时不用 Ruri，不把其他语言标成 HLSL。
+只在需要反编译 DXBC / DXIL 时检查 Ruri。优先用本次指定的 `--ruri`，否则读取 `RURI_SHADER_DECOMPILER`。缺少有效路径时，按 `shader-reconstruction/SKILL.md` 的「运行 Ruri」引导用户提供路径并选择是否保存。若本机已有 `$env:LOCALAPPDATA\RenderDocMCPFusion\ruri\Ruri.ShaderDecompiler.exe`，可把它作为候选提供给用户。验证通过后用 `--ruri` 继续本次任务，未经同意不保存。
+
+只看画面变化或绑定、已有匹配的完整源码或处理非 DX 字节码时，不询问 Ruri 路径。不把其他语言标成 HLSL。
 
 1. 用 [`shaders --targets`](report.md#逐笔提供完整着色器) 取所需 EID 和阶段，或复用启用了重构的 `study`。导出范围与阅读版范围分开：`--targets` 限定导出；默认 `key` 模式下，`--key-shaders 48:vs 48:ps` 指定必须重构的程序，不排除其他阶段。若用户要求全部源码，覆盖所有指定阶段并用 `--readable full`。只要本地原稿用 `--readable off`，它不关闭反编译。
 2. 用户给元数据时先核对明文字节码与变体的对应关系，按上述工作单说明传 `--metadata <配对目录或索引>`。若此时还不知道实际变体，先取完整原稿，配对后从底稿离线 `prepare` 到新目录，成稿追加 `--reading-dir <新目录>`。没有可靠映射时仍可按原稿重构，不能猜字段。

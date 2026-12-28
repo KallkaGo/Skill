@@ -57,19 +57,13 @@ python "$codexHome/skills/.system/skill-installer/scripts/install-skill-from-git
 
 ## 指定 Shader 反编译器
 
-仓库不附带 Ruri。请保留它的完整运行目录，提供 **`Ruri.ShaderDecompiler.exe` 文件的完整路径**，而不是它所在的文件夹。下面的路径仅为示例。
+仓库不附带 Ruri。首次需要反编译且没有可用路径时，Codex 会询问 **`Ruri.ShaderDecompiler.exe` 的完整路径**，以及是否保存。请保留 Ruri 的完整运行目录。
 
-**只用一次**，直接在请求中给出路径：
+**只用一次**，直接在请求中给出路径即可。例如：
 
 > 用 $shader-reconstruction 重建 pixel.dxbc，反编译器路径是 `C:\Tools\Ruri\Ruri.ShaderDecompiler.exe`。请解释透明度的计算。
 
-**多次使用**，在启动 Codex 的 PowerShell 中设置环境变量，让两个 Skill 共用这个路径：
-
-```powershell
-$env:RURI_SHADER_DECOMPILER = 'C:\Tools\Ruri\Ruri.ShaderDecompiler.exe'
-```
-
-这个设置只影响当前终端和从它启动的进程。脚本也可以用 `--ruri` 单次指定路径，优先于环境变量。命令示例和 DLL 用法见 [Ruri 运行说明](shader-reconstruction/references/ruri-runtime.md)。
+**以后自动使用**，在回复时说明“验证后保存”。Codex 会先验证路径，再写入 Windows 用户环境变量 `RURI_SHADER_DECOMPILER`，供两个 Skill 共用。本次可以直接继续。手动运行时，`--ruri` 优先于环境变量。临时设置和 DLL 用法见 [Ruri 运行说明](shader-reconstruction/references/ruri-runtime.md)。
 
 ## 维护报告页面
 
