@@ -23,12 +23,12 @@ description: 用 rdc_fusion 只读分析 RenderDoc 的 .rdc。用户要看帧流
 
 从收到明确分析任务时计时，包括定位、取证、解读、生成和检查。以能打开、能回答用户问题的**完整 HTML** 为准，不用速览或单条命令的耗时代替。只问概览、数值或单次绑定时直接回答，不走完整流程。
 
-按 [Shader 工作单](references/shader.md#重构关键程序) 用 `shader-reconstruction` 先复用、再补写关键程序的可读 HLSL；有匹配证据的 Unity 元数据传 `--metadata`，完整源码重构用 `--readable full`。各次 Draw 的实值、分支和差异留在本次节点。
+按 [Shader 工作单](references/shader.md#重构关键程序) 用 `shader-reconstruction` 复用已核对稿，变体只补差异。有匹配证据的 Unity 元数据传 `--metadata`，完整重构所有选中程序用 `--readable full`。看到 `<底稿名>.media/reading/.worklist.sqlite` 就按复杂度动态领取，完成一支就核对入库；不用等整批反编译或图片导出。各次 Draw 的实值、分支和差异留在本次节点。
 
 1. **先定位，立即开始慢操作。** 解释一个对象或效果且需要多次绘制、差分、算法时，走[多绘制精查](references/study.md)。未知 EID 用 `scan --locate -o "<输出>/locate.json"` 看同名 TXT；已有事件则跳过。尽量在前 45 秒启动一次 `study`，让取证、贴图和网格导出在写解读时继续。它是分析底稿，不是交付物。
 2. **导出时就开始写。** 把同名前缀的 `.draft.json` 另存为 `notes.json`，事件号和抓帧信息已填好。对照 `.bindings.txt`、`.hlsl.txt` 和原稿写算法；用 `.regions.png` 提前定位画面变化，再用 `.deltas.txt`、`.pixels.txt` 和 `.sheet.png` 核对实际作用。复杂算法多且已获并行协作许可时，按[独立程序分工](references/study.md#并行解读不同程序)，只共享本轮底稿，不并发回放。阅读版用 [parts 简写](references/shader.md#一段计算对应哪些行)，引文由程序核对展开。
 3. **一次成稿。** 在同一目录写[最小配方](references/report.md#普通报告用最小配方)，用 `report … --study "<输出>/study.json" --media none` 生成正式 HTML。**报告只展示已核对的重构版**，完整原稿与命名版留在本地。DXBC/DXIL 用已配置的 Ruri 跑 `study`，默认不限制阶段。单次绘制或已有零散回执用 [shaders + report --auto-io --shaders](references/report.md#逐笔提供完整着色器)。概览和速览不额外反编译。
-4. **留出最后 30 秒验收。** 检查回执，[打开成稿](references/study.md#打开成稿验收) 核对主图、关键变化、几何、依据和阅读版。复用 Shader 时用 [HLSL → 绘制对比](references/shader.md#绘制对比) 找出变化的常量、纹理和管线状态，再对照每笔绘制的变化区域。`study` 默认按静态引用取值；检查 `constant_gaps`，缺值不算相同。进度落后时先停与结论无关的扩展，按 `phase_ms` 和 `cache.wait_ms` 排查，沿用已取得的有效证据。
+4. **留出最后 30 秒验收。** 检查回执，[打开成稿](references/study.md#打开成稿验收) 核对主图、变化像素、依据和阅读版。默认按同一附件绘制前后的通道差分定位变化，只有用户明确要求几何投影时才加 `--mesh`。复用 Shader 时用 [HLSL → 绘制对比](references/shader.md#绘制对比) 找出变化的常量、纹理和管线状态，再对照每笔绘制的变化区域。`study` 默认按静态引用取值；检查 `constant_gaps`，缺值不算相同。进度落后时先停与结论无关的扩展，按 `phase_ms` 和 `cache.wait_ms` 排查，沿用已取得的有效证据。
 
 复杂管线（如跨多次合成与历史缓冲、多个独立算法必须逐一还原）预计超过 5 分钟时，提前说明还缺哪条关键依据、为什么要继续，并交付已有结果。不能为赶时间删掉用户点名的范围、跳过关键证据、把速览当终稿或把同一 Draw 的 MRT 拆开。
 
@@ -60,7 +60,11 @@ description: 用 rdc_fusion 只读分析 RenderDoc 的 .rdc。用户要看帧流
 
 **多轮追问**：同一任务用同一输出目录和不同文件名。精查自动复用该目录的 `.rdc-cache.sqlite`，跨输出目录时传同一 `--cache-dir`。只用自己生成的本地缓存，不随报告分发。用 `--no-cache` 跳过读写；换回放环境、工具配置或怀疑结果过期时用新目录。回执看 `cache.requests`（本次查询调用）、`cache.reused`、`elapsed_ms` 和单文件大小 `html_bytes`。快速概览不建缓存。
 
+**跨抓帧复用 HLSL**：两套 Skill 默认共用工作区的 `analysis/.shader-readings.sqlite`。如果另设了回放 `--cache-dir`，再用 `--shader-cache-dir "<工作区>/analysis"` 将重构库与回放缓存分开。只共享静态代码和核对依据，不复用绘制参数。
+
 **多事件精查**：`inspect --eids 120 145 160 --brief` 按标记、着色器和输出目标列出最多 8 组候选；`omitted` 是未展示组数，完整 JSON 不变。分组不代表输入相同。精查合查绑定和纹理，旧桥接只补缺项；普通 `scan` 不增加工作。
+
+**批量导图**：`study` 和 `report --media none` 在支持的 Fusion 窗口中把同一事件的原生 DDS 与临时 TGA 预览一起导出，按原分辨率和通道规则处理。旧窗口沿用 PNG，不支持批量时逐张导出。看[导出回执](references/report.md#生成详情)的 `cache.texture_formats` 和 `cache.texture_exports` 区分中间格式、贴图张数和调用次数。已发送的导出失败后不重发。
 
 **深度 / 模板**：同一 DSV 的两个分量分开核实。禁写深度仍可写模板。单次用 `inspect --eids <EID> --diagnose`；多绘制 `study` 只补带 DSV 且缺状态的绘制。普通自动报告只在有相关像素依据时补测试状态。
 

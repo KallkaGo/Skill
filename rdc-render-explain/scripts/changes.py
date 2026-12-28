@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import struct
 
 from fusion import unwrap
+from texture_exports import export_textures
 
 
 class UnsupportedComparison(ValueError):
@@ -53,14 +54,45 @@ def byte_layout(code):
     return bit // 8, layout
 
 
+def trim_recent(recent, previous, eid):
+    # Bound scratch space to the two actions being compared, including their MRTs.
+    for key in list(recent):
+        if key[0] not in (previous, eid):
+            recent.pop(key).unlink()
+
+
+async def prefetch_planes(query, directory, previous, eid, rids, sources, recent, *, previews=None):
+    """Position once per event for native MRT/depth snapshots. Never batch across a draw."""
+    if not rids or len(rids) < 2 and not previews:
+        return []
+    trim_recent(recent, previous, eid)
+    cache = getattr(query, "cache", None)
+    if cache and not cache.fits_budget(2 * len(rids)):
+        return []  # At the limit, preserve the per-attachment order and partial evidence.
+    saved = []
+    for event in (previous, eid):
+        files = [(rid, directory / f"compare-{event}-{secrets.token_hex(6)}.dds") for rid in rids
+                 if (event, rid) not in sources and (event, rid) not in recent
+                 and not (cache and cache.contains("export_texture", dict(event_id=event, resource_id=rid, format="DDS")))]
+        if files and previews:
+            files.extend(await previews(event))
+        if len(files) > 1:
+            for rid, path in await export_textures(query, event, files, batches_only=True):
+                if path.suffix == ".dds":
+                    recent[event, rid] = path
+                else:
+                    saved.append((event, rid, path))
+    return saved
+
+
 @asynccontextmanager
 async def raw_plane(query, eid, rid, directory, size, sources, keep_code=None, *, recent=None, after=False):
     path = sources.get((eid, rid))
-    if path is None and recent is not None:
-        path = recent.get((eid, rid))
     temporary = path is None
+    if temporary and recent is not None:
+        path = recent.pop((eid, rid), None)
     try:
-        if temporary:
+        if path is None:
             path = directory / f"compare-{eid}-{secrets.token_hex(6)}.dds"
             result = unwrap(await query("export_texture", event_id=eid, resource_id=rid, format="DDS",
                                         output_path=str(path), compute_hash=False))
@@ -165,10 +197,7 @@ async def change_masks(query, directory, pic, previous, *, sources=None, encode=
     if sources is None:
         sources = {}
     if recent is not None:
-        # Bound scratch space to the two actions being compared, including their MRTs.
-        for key in list(recent):
-            if key[0] not in (previous, pic["eid"]):
-                recent.pop(key).unlink()
+        trim_recent(recent, previous, pic["eid"])
     async with (raw_plane(query, previous, pic["rid"], directory, size, sources, keep_code,
                           recent=recent) as (a, step, layout),
                 raw_plane(query, pic["eid"], pic["rid"], directory, size, sources, keep_code,

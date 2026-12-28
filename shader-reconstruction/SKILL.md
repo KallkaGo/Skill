@@ -23,7 +23,7 @@ description: 用本地 Ruri 将 DXBC/DXIL 反编译为 HLSL，结合 Unity metad
 
 ## 怎么重构
 
-按[重构工作单](references/readable.md)准备或接手已有的 `requests.json`。先检查命中项是否覆盖用户所问的计算；对缺失或不够用的程序，读完整上下文，写 `shader.readable.hlsl` 和 `review.json`，完成校验再交付。
+按[重构工作单](references/readable.md)准备或接手本轮目录。**一支就绪就开工**：有 `.worklist.sqlite` 后用 `next` 领取，逐支用 `check` 核对并入库，再领下一支。先确认缓存覆盖本轮问题。近似变体用 `reuse.json` 找共同函数、`changes.json` 查差异；核对后用 `parts.json` 只写变化的计算和本轮检查依据，脚本生成引文。相似度不能证明等价。旧工作单仍可直接写 `shader.readable.hlsl` 和 `review.json`。最后用 `finish` 或 RDC 报告复核全单。
 
 1. **从输出倒推输入。** 追到实际的坐标空间、采样、寄存器、常量偏移和控制条件。命名版用于认出已知参数，原稿用于核对运算。没有证据的用途保留中性名字，区分原始符号、元数据名字和重构命名。
 2. **按意图重写，不逐个改名。** 把相同依赖、条件和精度的标量合成向量，把重复计算提成函数，差异做参数。用中文注释解释原因和边界。保留 `precise`、乘加顺序、位转换、通道、阈值和两侧分支。例如 XY 都乘 W、仅 X 校正宽高比时，先写 `precise float2 delta = directionXY * clipW;`，再写 `delta.x *= aspectYOverX;`，不能把比例乘到 Y 上。

@@ -2,18 +2,48 @@
 
 RDC 报告只展示重构版。原稿、命名版与逐段引用留在本地用于核对。**工作单是交给当前 Codex 的输入，不是要用户填写的表单。**
 
-## 接手 RDC 的工作单
+## 一支就绪就开工
 
-`rdc-render-explain` 的 `study` 和 `shaders` 已调用 `prepare`。读 `<底稿名>.media/reading/requests.json`，按程序目录 `id` 工作。`uses` 列出本次绘制；`members` 是共用同一份代码的代表项。不要把目录里的 EID 当缓存键。
+`rdc-render-explain` 的 `study` 和 `shaders` 会调用 `prepare`。在工作区根目录操作；把下例路径换成实际位置。看到 `<底稿名>.media/reading/.worklist.sqlite` 后就能领任务，不用等 `requests.json` 或整批图片。独立输入使用自己的 `--work`。如果准备时指定了重构库，给 `next`、`check`、`finish` 都加相同的 `--cache-dir`。
 
-- 普通分析选解释目标所需的程序，完成所有 `required` 项，并根据本轮证据补选关键项。未命中项由你直接写，不要停在“等待 AI”。完整模式对每项都写完整源码。只对本次各程序做一次重构。
-- `cached: true` 时打开重构版，核对是否覆盖本轮问题。若旧摘录只讲颜色、新问题是深度，保留正确部分并补全缺失路径及引文。不能从旧报告带入材质值。完整模式不会把缓存的局部摘录当作完整源码。
-- 在同一程序目录读 `shader.raw.hlsl`。有 `named: true` 再读 `shader.named.hlsl` 和 `symbols.json`。二者声明、行号可能不同。先看 `warning`：符号缺失或冲突时查变体和配对记录，不能凭文件名推断字段；反编译器报错时看 `ruri.log`。保留原稿，无依据时用寄存器与中性参数名。
-- 若要改元数据或换工具，从已有含 `bytecode` 的底稿重新 `prepare` 到新目录，成稿用 `report --reading-dir <新目录>`。不要覆盖原底稿或重复回放。
+```powershell
+$reader = '<shader-reconstruction>/scripts/readable.py'
+$work = '<输出>/study.media/reading'
+python -B -X utf8 $reader status --work $work
+python -B -X utf8 $reader next --work $work --worker A
+# 按返回的 work 目录完成这一支；这里的 E48-ps 换成 job.id
+python -B -X utf8 $reader check --work $work --worker A --job E48-ps
+```
 
-## 写一份可以复用的阅读版
+- `next` 先领最复杂的就绪必选程序，近似变体尽量错开，让第一支先成为参考。获准并行时每人用不同的 `--worker`，独占一个目录，`check` 通过即入库，马上再领。原名再次 `next` 会接回未完任务；停止前用 `release --work $work --worker A --job E48-ps` 归还，保留文件。
+- `waiting` 表示仍在准备或其余必选项有人在做，可先核对其他证据。`complete` 只代表当前必选已清空。普通分析按目标从 `status` 的 `candidates` 补选，用 `next … --job E48-ps` 指定；`full` 必须覆盖全部。发现准备命令失败就停止用这份工作单，不要循环等候。
+- `requests.json` 是准备完成时的清单，实时领取情况看 `status`。每项 `uses` 列出本次绘制，`members` 是共用该程序的代表项。命中 `cached: true` 仍要看是否覆盖问题。旧摘录只讲颜色而本轮需要深度时，直接补全该目录的重构稿与引文，再用 `finish` 复核；完整模式不会命中局部摘录。
+- 按 `job.id` 读完整的 `shader.raw.hlsl`。有 `named: true` 再读 `shader.named.hlsl` 和 `symbols.json`，行号可能不同。先看 `warning`：配对冲突时保留原稿和中性名字，反编译器报错查 `ruri.log`。需要换符号或工具时从含字节码的底稿重新 `prepare` 到新目录，报告用 `--reading-dir` 指定它。
 
-每个选中的目录只需写两个 UTF-8 文件。**不要改**程序字节、原稿、命名版或工作单。下例演示代码与引文的关系，不要照搬行号。
+## 变体只写差异
+
+领取后先查本支输入、采样器、常量偏移和写出条件，再对照以下本地材料。没有候选就按原稿写。
+
+- `bindings.hlsl` 按真实槽位生成声明。布局不明的块保留原声明；复查未映射字段、矩阵方向、动态下标和位转换。`assist.json` 标出重复标量组及部分向量写法，先核对相依关系、精度和非对称分量。
+- `reuse.json` 只列能重新定位引文的函数段。索引从 1 起，核对当前输入、调用点、所需结构体和 `dependencies` 后才能选用。多个重载可同属一段。不要改这个文件。
+- `changes.json` 是相近基础稿中**未通过匹配**的函数，仅供对照。先查 `changedBindings` 和 `inspect`；`near` 是大致范围，`changedRanges` 指变动区间序号，`checkLine` 指需核对的依赖行。按目标源码修订 `reference`，重新选取目标引文，不可用 `reuse` 导入。入口、资源和实际分支必须按本支编写。
+
+推荐只写一个 `parts.json`。复用下文 `review.json` 的 `scope`、`focus`、`checks` 和可选 `samples`，把 `sections` 换成下列形式。示例只展示三种段的写法，不是一份完整程序：
+
+```json
+[
+  {"title":"资源声明","bindings":true},
+  {"reuse":1},
+  {"title":"投影偏移","code":"precise float2 Offset(float2 v, float w) { return v * w; }",
+   "raw":[[383,384]],"named":[[417,418]]}
+]
+```
+
+`bindings` 只适用于检查后可原样采用的声明；需要调整时改写为 `code`。自行编写的段给出目标原稿区间；有命名版时同时给它的区间。行号从 1 起，含两端。`check` 按顺序拼接，自动生成段行号、确切引文和下面两个文件，拒绝缺失依赖或冲突稿件。不要混用两种写法。没有工作队列的旧目录继续用双文件写法。
+
+## 直接写 HLSL 和核对记录
+
+在同一程序目录写两个 UTF-8 文件，不改字节码、原稿、命名版或工作单。下例演示代码与引文的关系，不要照搬行号。
 
 `shader.readable.hlsl`：直接写 HLSL，参数名说明依赖，中文注释只交代必要原因。不要有 Markdown 围栏、省略号、外部 include 或本帧标识。局部模式给出完整的局部计算及边界；完整模式内联必要声明、结构体、资源寄存器、函数和 `main`，覆盖所有写出与丢弃路径。
 
@@ -79,7 +109,9 @@ python -B -X utf8 scripts/readable.py prepare study.json --metadata symbols --ru
 python -B -X utf8 scripts/readable.py finish study.json --work reading
 ```
 
-完整模式用 `prepare --scope full`。从已有底稿重新准备时，保留之前指定的必选程序和完整模式要求，换目录不会跳过。跨抓帧缓存默认在当前工作区的 `analysis/.shader-readings.sqlite`。在 prepare 和 finish 两端可传同一 `--cache-dir`，或用 `--no-cache` 禁用。缓存比较程序字节、阶段、目标、原稿、规范化符号布局和版本；不把包路径、EID、材质或数值样本作为可复用内容。缓存留在本机。
+完整模式用 `prepare --scope full`。从已有底稿重新准备时，保留之前指定的必选程序和完整模式要求。跨抓帧重构库默认在命令当前目录的 `analysis/.shader-readings.sqlite`，建议从工作区根目录调用。RDC 传入的 `--shader-cache-dir`（未指定时沿用其 `--cache-dir`）对应这里的 `--cache-dir`。用 `--no-cache` 跳过持久库，仍可参考同一工作单内已完成的函数。
+
+整支复用比对程序字节、阶段、目标、原稿、规范化布局与版本。无资源且参数表为空的程序可以复用；符号冲突、找不到配对或命名失败时不跨抓帧复用。库只保留静态程序和核对依据，包路径、EID、材质实值和数值样本留在本次分析目录。
 
 ## 用 Unity 元数据匹配程序
 

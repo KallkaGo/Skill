@@ -51,7 +51,9 @@ python "$codexHome/skills/.system/skill-installer/scripts/install-skill-from-git
 
 同时安装两个 Skill 并配置 Ruri 后，当前 Codex 会把关键计算整理成有名称和中文注释的 HLSL，无需额外模型 API。点 **HLSL**，选着色阶段和计算段即可阅读、复制或保存重构版。原稿和命名版留在本地工作目录，不打包进报告。
 
-默认重构关键效果。需要每个选中程序的整支源码时，明确说“完整重构所有 Shader”。首次完整重构需要逐支核对；同一工作区可跨抓帧复用相同字节码、阶段和符号布局的结果，绘制参数仍取本帧。单独运行 Python 只准备或检查材料，见[工作单和元数据配对](shader-reconstruction/references/readable.md)。
+默认重构关键效果。需要每个选中程序的整支源码时，明确说“完整重构所有 Shader”。首支就绪即可开始解读，复杂程序优先，核对一支就保存一支。相同程序可跨抓帧复用，近似变体会标出共同函数、变化的绑定与需要重查的计算，绘制参数仍取本帧。
+
+两套 Skill 默认共用工作区的 `analysis/.shader-readings.sqlite`。回放缓存分开存放时，用 `rdc.py … --shader-cache-dir <重构库目录>` 指定共用位置。脚本不调用模型，首次分析仍由 Codex 核对公式、分支与输出。见[重构工作单和元数据配对](shader-reconstruction/references/readable.md)。
 
 ## 指定 Shader 反编译器
 

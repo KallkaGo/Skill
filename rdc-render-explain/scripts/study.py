@@ -5,8 +5,8 @@ from collections import Counter, defaultdict
 from itertools import groupby
 
 from attachments import color_target, stencil_label
-from changes import UnsupportedComparison, mask_alpha
-from collect import _plain, _previous, point_receipt
+from changes import mask_alpha
+from collect import _plain, point_receipt
 from contributions import known_outputs
 from evidence import verify
 from fusion import FusionError, SessionFailure, inspect_bindings, timeline_mode, unwrap
@@ -347,6 +347,35 @@ def pixel_digest(traces, rows):
     return "\n".join(lines)
 
 
+def preview_hints(rows):
+    """Views we can start while collecting native planes, before pixel evidence is ready."""
+    written = {rid for row in rows for rid in known_outputs(row)}
+    seen, hints = set(), {}
+    for row in rows:
+        bound = row["bound"]
+        node = {}
+        add_previews(node, row, include_depth=True)
+        textures = {t["rid"]: t for p in bound.get("stage_textures", {}).values() for t in p["textures"]}
+        views = hints[row["eid"]] = {}
+        for view in node.get("views", ()):
+            rid = view["rid"]
+            # Wait for the version proofs before scheduling repeated static inputs.
+            if view.get("unwritten") or rid in seen and rid not in written:
+                continue
+            seen.add(rid)
+            if view.get("role") != "input":
+                # Study.probe requests full-size pairs for RT0 and writable depth.
+                pair = view.get("slot") == 0 or rid == bound.get("depth")
+                views[rid] = (pair, None if pair else view.get("thumb"), None)
+            elif rid in textures:
+                t = textures[rid]
+                if (t.get("format") and all(type(t.get(k)) is int and t[k] > 0 for k in ("width", "height"))
+                        and t.get("samples") == t.get("array_size") == t.get("depth") == 1):
+                    views[rid] = (False, view.get("thumb"), dict(format=t["format"], width=t["width"],
+                                                               height=t["height"], ms_samples=1, depth=1))
+    return hints
+
+
 class Study:
     """Publish evidence as soon as each phase finishes, before the much slower media pass."""
 
@@ -355,7 +384,7 @@ class Study:
         self.flip_y = flip_y
         self.receipts, self.views, self.descriptors = {}, {}, {}
 
-    async def probe(self, query, rows, anchors, traces, events, coverage, info_for, compare, infos, masks):
+    async def probe(self, query, rows, anchors, traces, events, info_for, infos, masks):
         for row in rows:
             eid, b = row["eid"], row["bound"]
             views = []
@@ -364,23 +393,13 @@ class Study:
                 delta = row["_deltas"][0]
                 views.append(dict(rid=b["rt_slots"]["0"], label="颜色附件 0", slot=0,
                                   before=delta["deltaFrom"], isolate=True))
-            if dsv and row["type"] == "Draw":
-                try:
-                    info = await info_for(eid, dsv)
-                    prev = await _previous(query, eid, events, coverage)
-                    if prev and _plain(info):
-                        change = await compare(eid, dsv, prev, info)
-                        row["_ds_delta"] = dict(change=change, deltaFrom=prev)
-                        candidates = {}
-                        add_previews(candidates, row, include_depth=True)
-                        view = next((v for v in candidates.get("views", ()) if v["rid"] == dsv), None)
-                        # Preserve the read-only attachment role, even when its two snapshots match.
-                        if view and view.get("role") != "input":
-                            views.append(dict(rid=dsv, label=view["label"], before=prev, isolate=True))
-                except SessionFailure:
-                    raise
-                except (UnsupportedComparison, FusionError) as exc:
-                    row["_issues"][dsv] = str(exc)[:160]
+            if depth := row.get("_ds_delta"):
+                candidates = {}
+                add_previews(candidates, row, include_depth=True)
+                view = next((v for v in candidates.get("views", ()) if v["rid"] == dsv), None)
+                # Preserve the read-only attachment role, even when its two snapshots match.
+                if view and view.get("role") != "input":
+                    views.append(dict(rid=dsv, label=view["label"], before=depth["deltaFrom"], isolate=True))
             if views:
                 self.views[str(eid)] = [dict(v) for v in views]
                 anchors[eid]["views"] = views

@@ -5,7 +5,7 @@ import base64
 from copy import copy
 from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import io
 import json
@@ -18,7 +18,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from changes import UnsupportedComparison, change_masks, preview_surface
+from changes import UnsupportedComparison, change_masks, prefetch_planes, preview_surface
 from collect import supplement
 from constant_reads import collect_constants, merge_constants
 from contributions import follow
@@ -26,15 +26,17 @@ from diagnostics import diagnose, needs_state
 from draw_io import assess, scope
 from effect_focus import prepare_focus
 from fusion import (FusionError, RestartAnalysis, SessionFailure, actions, check_view, connect, identity,
-                    inspect_bindings, read_many, samples, scan, selected_actions, trace, unwrap)
+                    inspect_bindings, read_many, samples, scan, selected_actions, supports, trace, unwrap)
 from mesh import export_projection
 from overview import (FULL_FRAME, empty_work, first_look_node, frame_events, mrt_unwritten_reason, overview,
                       rid_may_be_written, selected_rows)
 from pixels import index_trace
-from readings import STAGES, attach_programs, load_readings, programs_from, reader_spec, reading, shader_digest, shaders
+from readings import (STAGES, attach_programs, load_readings, programs_from, reader_spec, reading,
+                      shader_batch, shader_digest, shaders)
 from replay_cache import ReplayCache
 from sources import complete_sources, local_receipts
-from study import Study, apply_study, inventory, locate, same_inputs, sheet, study_rows, write_text
+from study import Study, apply_study, inventory, locate, preview_hints, same_inputs, sheet, study_rows, write_text
+from texture_exports import cached_preview, export_textures, temporary_preview
 from upstream import needs_detail, walk
 
 
@@ -382,36 +384,41 @@ def pack_picture(image, info, eid, rid, thumb=None, *, image_format="png"):
 
 def _source_ext(info):
     uint = info["format"] in UINT_FORMATS and info.get("depth", 1) == 1 and info.get("ms_samples", 1) == 1
-    return ("DDS", "dds") if uint else ("PNG", "png")
+    return "dds" if uint else "png"
 
 
-async def _export_to_path(query, eid, rid, dest, info, *, atomic=False):
-    fmt, ext = _source_ext(info)
-    target = dest.parent / f".tmp-{eid}-{secrets.token_hex(4)}.{ext}" if atomic else dest
-    try:
-        result = unwrap(await query("export_texture", event_id=eid, resource_id=rid,
-                                    output_path=str(target), format=fmt, compute_hash=False))
-        if not target.is_file() or not target.samefile(result["path"]) or result.get("rid") != rid:
-            raise ValueError(f"Wrong image returned for EID {eid}, {rid}")
-        if atomic:
-            target.replace(dest)
-            return dest
-        return target
-    except BaseException:
-        if atomic:
-            target.unlink(missing_ok=True)
-        raise
+def _source_path(directory, index, eid, info):
+    return directory / f"{index:03d}-eid{eid}.{_source_ext(info)}"
 
 
 async def export_source(query, eid, rid, directory, index, info):
-    _, ext = _source_ext(info)
-    path = directory / f"{index:03d}-eid{eid}.{ext}"
-    return await _export_to_path(query, eid, rid, path, info)
+    path = _source_path(directory, index, eid, info)
+    await export_textures(query, eid, [(rid, path)])
+    return path
+
+
+async def export_previews(query, eid, files, *, shared):
+    if not files:
+        return
+    if not shared:
+        await export_textures(query, eid, files)
+        return
+    # Keep partial exports out of the shared media directory, including on another drive.
+    with replay_folder(files[0][1].parent) as tmp:
+        staged = [(rid, tmp / path.name) for rid, path in files]
+        await export_textures(query, eid, staged)
+        for (_, source), (_, dest) in zip(staged, files):
+            source.replace(dest)
 
 
 def open_source(path, info):
     from PIL import Image
 
+    if path.suffix == ".tga":
+        # A solid RLE image from SaveTexture can occupy just 23 bytes. Pillow
+        # probes a 26-byte optional footer; BytesIO clamps that seek to the start.
+        source = io.BytesIO(path.read_bytes()) if path.stat().st_size < 26 else path
+        return Image.open(source, formats=["TGA"])
     if path.suffix != ".dds":
         return Image.open(path, formats=["PNG"])
     if info["format"] in UINT_FORMATS:
@@ -524,14 +531,20 @@ def picture_sizes(nodes, selection):
     return sizes
 
 
-async def comparison(query, directory, pic, previous, dds, masks, cache, *, keep_code=None, recent=None):
+def comparison_key(previous, eid, rid, info):
     from PIL import __version__ as pillow
 
-    key = [2, pillow, previous, pic["eid"], pic["rid"], pic["fmt"], pic["width"], pic["height"], pic["ms"]]
+    return [2, pillow, previous, eid, rid, info["format"], info["width"], info["height"], info.get("ms_samples", 1)]
+
+
+async def comparison(query, directory, eid, rid, info, previous, dds, masks, cache, *, keep_code=None, recent=None):
+    key = comparison_key(previous, eid, rid, info)
     record = cache.get("change_masks", key) if cache else None
     if cache and record is None:
         record = cache.get("change_masks", [1, *key[1:]])  # Legacy LA masks need no replay.
     if record is None:
+        pic = dict(eid=eid, rid=rid, width=info["width"], height=info["height"],
+                   fmt=info["format"], ms=info.get("ms_samples", 1))
         local, planes = {}, {}
         async for channel, count, url in change_masks(query, directory, pic, previous, sources=dds,
                                                        encode=encoded, keep_code=keep_code, recent=recent):
@@ -648,8 +661,9 @@ def constant_status(spec):
 
 
 async def build(query, spec, output, selection, index, programs, details=(), traces=None, **options):
-    with replay_folder(output.parent) as tmp:
-        return await _build(query, spec, output, selection, index, programs, details, traces, tmp, **options)
+    workers = min(4, max(1, (os.cpu_count() or 2)))
+    with replay_folder(output.parent) as tmp, ThreadPoolExecutor(max_workers=workers) as executor:
+        return await _build(query, spec, output, selection, index, programs, details, traces, tmp, executor, **options)
 
 
 def _report_action(row):
@@ -661,8 +675,8 @@ def _report_action(row):
     return row
 
 
-async def _build(query, spec, output, selection, index, programs, details, traces, scratch, *,
-                 cache=None, stream=False, image_format="png", include_mesh=True,
+async def _build(query, spec, output, selection, index, programs, details, traces, scratch, executor, *,
+                 cache=None, stream=False, image_format="png", include_mesh=False,
                  constant_samples=None, read_constants=False,
                  media_mode="full", cache_dir=None, source_options=None, phase=None, study=None, all_deltas=False):
     if media_mode not in ("full", "shared", "none"):
@@ -701,16 +715,55 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     proposals = None
     masks, infos, dds, changes = {}, {}, {}, {}
     recent = {}
+    hints, early = {}, {}
     traces = {} if traces is None else dict(traces)
     covered_ranges = _merge_ranges(raw_ranges)
+
+    async def prefetch(eid, previous, rids):
+        needed = []
+        for rid in dict.fromkeys(rids):
+            if (f"{previous}/{rid}", f"{eid}/{rid}") in changes or infos[rid].get("ms_samples", 1) > 1:
+                continue
+            key = comparison_key(previous, eid, rid, infos[rid])
+            if cache and (cache.contains("change_masks", key) or cache.contains("change_masks", [1, *key[1:]])):
+                continue
+            needed.append(rid)
+        jobs = {}
+
+        async def previews(event):
+            if not await supports(query, "export_textures", "export_textures_tga_v1"):
+                return []
+            files = []
+            for rid, (pair, thumb, binding) in hints[eid].items():
+                if event == previous and not (pair and rid in needed):
+                    continue
+                info = infos.get(rid) or binding
+                if (not info or (event, rid) in early or _source_ext(info) == "dds"
+                        or rid in needed and preview_code(info) or cached_preview(cache, event, rid)):
+                    continue
+                if thumb and max(info["width"], info["height"]) <= thumb:
+                    thumb = None
+                key = picture_key(event, rid, info, thumb, image_format)
+                if cache and cache.contains("report_png", key):
+                    continue
+                jobs[event, rid] = (info, thumb, key)
+                files.append((rid, scratch / f"preview-{event}-{secrets.token_hex(6)}.tga"))
+            return files
+
+        saved = await prefetch_planes(query, scratch, previous, eid, needed, dds, recent,
+                                      previews=previews if hints.get(eid) else None)
+        for event, rid, path in saved:
+            info, thumb, key = jobs[event, rid]
+            # Encode off the replay thread. Only the final view plan can adopt the result.
+            task = executor.submit(encode_source, path, info, event, rid, thumb, image_format, None)
+            early[event, rid] = (path, key, task)
+
     async def compare(eid, rid, previous, info):
         pair = f"{previous}/{rid}", f"{eid}/{rid}"
         if pair in changes:
             return changes[pair]
-        pic = dict(eid=eid, rid=rid, width=info["width"], height=info["height"],
-                   fmt=info["format"], ms=info.get("ms_samples", 1))
         code = preview_code(info) if media_mode != "full" else None
-        changes[pair] = await comparison(query, scratch, pic, previous, dds, masks, cache,
+        changes[pair] = await comparison(query, scratch, eid, rid, info, previous, dds, masks, cache,
                                          keep_code=code, recent=recent)
         return changes[pair]
 
@@ -721,8 +774,10 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     details = [_report_action(r) for r in details]
     if source_options is not None:
         async def collect(active, anchors):
+            if study and media_mode == "none":
+                hints.update(preview_hints(active))
             await supplement(query, active, anchors, traces, spec, programs, rows, covered_ranges,
-                             selection, infos, masks, compare, study=study, all_deltas=all_deltas)
+                             selection, infos, masks, compare, prefetch=prefetch, study=study, all_deltas=all_deltas)
 
         details, proposals, stats = await complete_sources(
             query, cache, spec, rows, details, traces, supplement=collect, **source_options)
@@ -858,19 +913,36 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 if eid not in snaps:
                     snaps.append(eid)
 
-    # For explicit isolation, compare the eligible surfaces before scheduling
-    # the images. This also shares a single native copy between adjacent draws.
+    async def compare_views(node, *, early=False):
+        groups = {}
+        for v in node.get("views", ()):
+            if not v.get("isolate") or (v["previous"], v["key"]) in changes:
+                continue
+            if early and not (all_deltas or preview_code(infos[v["rid"]]) or
+                              media_mode == "none" and _source_ext(infos[v["rid"]]) == "png"):
+                continue
+            groups.setdefault(v["before"], []).append(v)
+        for previous, views in groups.items():
+            if len(views) > 1 or hints.get(node["eid"]):
+                await prefetch(node["eid"], previous, [v["rid"] for v in views])
+            for v in views:
+                try:
+                    await compare(node["eid"], v["rid"], previous, infos[v["rid"]])
+                except UnsupportedComparison:
+                    changes[v["previous"], v["key"]] = None
+
+    # Compare eligible surfaces before scheduling images to share their native bytes.
     if media_mode != "full":
+        # Explicit comparisons also have a complete image plan at this point.
+        hints.clear()
+        if media_mode == "none":
+            for n in spec["nodes"]:
+                hints[n["eid"]] = {
+                    v["rid"]: (bool(v.get("isolate")), sizes[v["key"]], None)
+                    for v in n.get("views", ()) if v["key"] == f"{n['eid']}/{v['rid']}"
+                }
         for n in spec["nodes"]:
-            for v in n.get("views", ()):
-                if not v.get("isolate") or not (all_deltas or preview_code(infos[v["rid"]])):
-                    continue
-                pair = v["previous"], v["key"]
-                if pair not in changes:
-                    try:
-                        await compare(n["eid"], v["rid"], v["before"], infos[v["rid"]])
-                    except UnsupportedComparison:
-                        changes[pair] = None
+            await compare_views(n, early=True)
 
     # Sort by EID ascending so RenderDoc replays forward instead of jumping backward.
     aliases = {}
@@ -905,68 +977,77 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                     mesh_eids.add(n["eid"])
 
     mesh_by_eid = {}
-    workers = min(4, max(1, (os.cpu_count() or 2)))
     encode_tasks = []
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        by_eid_plan = {}
-        for idx, (event, rid, key) in enumerate(planned, 1):
-            by_eid_plan.setdefault(event, []).append((idx, rid, key))
-        all_export_eids = sorted(set(by_eid_plan) | mesh_eids)
-        for event in all_export_eids:
-            for idx, rid, key in by_eid_plan.get(event, ()):
-                info = infos[rid]
-                if spec["mode"] == "mark" and info.get("ms_samples", 1) > 1:
-                    raise ValueError("MSAA: select a resolved texture, or query pick_pixel/pixel_history with an explicit sample")
-                thumb = sizes[key]
-                if thumb and max(info["width"], info["height"]) <= thumb:
-                    thumb = None
-                ckey = picture_key(event, rid, info, thumb, image_format)
-                cached_pic = cache.get("report_png", ckey) if cache else None
-                shared_png = None
-                path = dds.get((event, rid))
-                if media_mode == "full":
-                    path = await export_source(query, event, rid, ensure_media(), idx, info)
-                elif media_mode == "shared":
-                    _, ext = _source_ext(info)
-                    slug = _SAFE_SLUG.sub("_", rid).strip("_") or "res"
-                    shared_path = media / f"eid{event}-{slug}.{ext}"
-                    if shared_path.is_file():
-                        path = shared_path
-                    elif cached_pic is None:
-                        ensure_media()
-                        shared_png = shared_path
-                if cached_pic is None and path is None:
-                    path = cached_surface(cache, event, rid, info, scratch, idx)
-                    if path is None and shared_png is not None:
-                        path = await _export_to_path(query, event, rid, shared_png, info, atomic=True)
-                        shared_png = None
-                    elif path is None:
-                        path = await export_source(query, event, rid, media, idx, info)
-                if path is not None and path.suffix == ".dds":
-                    dds[event, rid] = path
-                if cached_pic is not None:
-                    encode_tasks.append((key, ckey, cached_pic, None))
-                else:
-                    fut = asyncio.get_running_loop().run_in_executor(
-                        executor, encode_source, path, info, event, rid, thumb, image_format, shared_png)
-                    encode_tasks.append((key, ckey, None, fut))
-            if event in mesh_eids:
-                node_for_mesh = next(n for n in spec["nodes"] if n["eid"] == event)
-                out_view = next(v for v in node_for_mesh["views"] if v.get("role", "output") != "input")
-                inf = infos[out_view["rid"]]
-                proj = await export_projection(query, event, (inf["width"], inf["height"]),
-                                               cache=cache, work_dir=media)
-                if proj is not None:
-                    mesh_by_eid[event] = proj
+    by_eid_plan = {}
+    for idx, (event, rid, key) in enumerate(planned, 1):
+        by_eid_plan.setdefault(event, []).append((idx, rid, key))
+    all_export_eids = sorted(set(by_eid_plan) | mesh_eids)
+    for event in all_export_eids:
+        files, previews = [], []
+        for idx, rid, key in by_eid_plan.get(event, ()):
+            info = infos[rid]
+            if spec["mode"] == "mark" and info.get("ms_samples", 1) > 1:
+                raise ValueError("MSAA: select a resolved texture, or query pick_pixel/pixel_history with an explicit sample")
+            thumb = sizes[key]
+            if thumb and max(info["width"], info["height"]) <= thumb:
+                thumb = None
+            ckey = picture_key(event, rid, info, thumb, image_format)
+            cached_pic = cache.get("report_png", ckey) if cache else None
+            shared_png = None
+            path = dds.get((event, rid))
+            if cached_pic is None and (event, rid) in early and _source_ext(info) == "png":
+                path, suggested, task = early.pop((event, rid))
+                if suggested == ckey:
+                    encode_tasks.append((key, ckey, None, task))
+                    continue
+                # A later view requested another size. Reuse the source, not the thumbnail.
+            if media_mode == "full":
+                path = _source_path(ensure_media(), idx, event, info)
+                files.append((rid, path))
+            elif media_mode == "shared":
+                slug = _SAFE_SLUG.sub("_", rid).strip("_") or "res"
+                shared_path = media / f"eid{event}-{slug}.{_source_ext(info)}"
+                if shared_path.is_file():
+                    path = shared_path
+                elif cached_pic is None:
+                    ensure_media()
+                    shared_png = shared_path
+            if cached_pic is None and path is None:
+                path = cached_surface(cache, event, rid, info, scratch, idx)
+                if path is None:
+                    path = shared_png or _source_path(media, idx, event, info)
+                    if media_mode == "none":
+                        path = await temporary_preview(query, event, rid, path)
+                    files.append((rid, path))
+                    shared_png = None
+            previews.append((rid, key, ckey, cached_pic, path, thumb, shared_png))
 
-        for key, ckey, cached_pic, fut in encode_tasks:
+        await export_previews(query, event, files, shared=media_mode == "shared")
+        for rid, key, ckey, cached_pic, path, thumb, shared_png in previews:
+            if path is not None and path.suffix == ".dds":
+                dds[event, rid] = path
             if cached_pic is not None:
-                images[key] = cached_pic
+                encode_tasks.append((key, ckey, cached_pic, None))
             else:
-                pic = await fut
-                if cache:
-                    cache.put("report_png", ckey, pic)
-                images[key] = pic
+                fut = executor.submit(encode_source, path, infos[rid], event, rid, thumb, image_format, shared_png)
+                encode_tasks.append((key, ckey, None, fut))
+        if event in mesh_eids:
+            node_for_mesh = next(n for n in spec["nodes"] if n["eid"] == event)
+            out_view = next(v for v in node_for_mesh["views"] if v.get("role", "output") != "input")
+            inf = infos[out_view["rid"]]
+            proj = await export_projection(query, event, (inf["width"], inf["height"]),
+                                           cache=cache, work_dir=media)
+            if proj is not None:
+                mesh_by_eid[event] = proj
+
+    for key, ckey, cached_pic, fut in encode_tasks:
+        if cached_pic is not None:
+            images[key] = cached_pic
+        else:
+            pic = await asyncio.wrap_future(fut)
+            if cache:
+                cache.put("report_png", ckey, pic)
+            images[key] = pic
 
     for key, origin in aliases.items():
         while origin in aliases:
@@ -981,16 +1062,12 @@ async def _build(query, spec, output, selection, index, programs, details, trace
             node["mesh"] = mesh_by_eid[eid]
         else:
             node.pop("mesh", None)
+        await compare_views(node)
         for view in node.get("views", []):
             rid = view["rid"]
             pic = images[view["key"]]
             if view.get("isolate"):
                 pair = (view["previous"], view["key"])
-                if pair not in changes:
-                    try:
-                        await compare(eid, rid, view["before"], infos[rid])
-                    except UnsupportedComparison:
-                        changes[pair] = None
                 if changes[pair] is None:
                     view["comparisonNote"] = "此格式或子资源无法逐通道隔离，仅提供前后对比。"
                 else:
@@ -1191,27 +1268,36 @@ async def prepare_study(args, path, out, stamp, phase):
         phase("bindings")
     data = dict(schema="rdc-study/1", capture=stamp, actions=rows, index=index, flipOutputs=args.flip_y,
                 comparisons=study.views, pixels=study.receipts, descriptors=study.descriptors, shaders=[])
-    programs = {}
-    if (args.ruri or args.targets or os.environ.get("RURI_SHADER_DECOMPILER") or args.metadata
-            or args.key_shaders or args.readable in ("key", "full")):
+    batch = nullcontext()
+    if (args.ruri or args.targets or os.environ.get("RURI_SHADER_DECOMPILER") or getattr(args, "metadata", None)
+            or getattr(args, "key_shaders", None) or getattr(args, "readable", None) in ("key", "full")):
         available = [f"{r['eid']}:{s}" for r in rows for s, sid in r["bound"]["shaders"].items()
                      if sid and s in STAGES]
         if args.targets and set(args.targets) - set(available):
             raise ValueError(f"Unbound study targets: {sorted(set(args.targets) - set(available))}")
         args.targets = args.targets or available
         if args.targets:
-            data.update(await shaders(args, path, out.with_suffix(".media")))
-            programs = programs_from(out, data)
+            batch = shader_batch(args, path, out.with_suffix(".media"))
+    async with batch as raw:
+        programs = {}
+        if raw:
+            programs = programs_from(out, raw)
             write_text(out.with_suffix(".hlsl.txt"), shader_digest(programs))
-    phase("shaders")
-    spec = dict(capture=stamp, mode="region", flipOutputs=args.flip_y, nodes=[dict(eid=r["eid"]) for r in rows])
-    async with connect(path, args.window_id, cache=args.cache) as query:
-        await build(query, spec, out, None, index, programs, rows, cache=args.cache, image_format="webp",
-                    media_mode="none", study=study, all_deltas=True, phase=phase,
-                    constant_samples=data.setdefault("constantSamples", {}), read_constants=not args.no_constants,
-                    source_options=dict(auto_io=True, hops=1, max_events=12, max_queries=positive(args.max_queries)))
-    sheet(spec, out.with_suffix(".sheet.png"))
-    phase("sheet")
+        phase("shaders")
+        spec = dict(capture=stamp, mode="region", flipOutputs=args.flip_y, nodes=[dict(eid=r["eid"]) for r in rows])
+        async with connect(path, args.window_id, cache=args.cache) as query:
+            await build(query, spec, out, None, index, programs, rows, cache=args.cache, image_format="webp",
+                        media_mode="none", study=study, all_deltas=True, phase=phase,
+                        include_mesh=not getattr(args, "no_mesh", True),
+                        constant_samples=data.setdefault("constantSamples", {}),
+                        read_constants=not getattr(args, "no_constants", False),
+                        source_options=dict(auto_io=True, hops=1, max_events=12, max_queries=positive(args.max_queries)))
+        sheet(spec, out.with_suffix(".sheet.png"))
+        phase("sheet")
+    if raw:
+        data.update(raw)
+        if "readingPlan" in raw:
+            phase("reading_wait")
     status = dict(events=len(rows), images=len(spec["images"]), shaders=len(data["shaders"]),
                   points=sum(len(t["samples"]) for t in data["pixels"].values()),
                   shared_inputs=sum("sourceEid" in i for i in spec["images"].values()),
@@ -1417,7 +1503,7 @@ async def generate(args, path, out, stamp, report, quick, started):
         async with connect(path, args.window_id, cache=args.cache) as query:
             if report:
                 img_fmt = "png" if spec["mode"] == "mark" else getattr(args, "image_format", "png")
-                inc_mesh = spec["mode"] != "mark" and not getattr(args, "no_mesh", False)
+                inc_mesh = spec["mode"] != "mark" and not getattr(args, "no_mesh", True)
                 media_mode = "full" if spec["mode"] == "mark" else getattr(args, "media", "full")
                 cache_dir = getattr(args, "cache_dir", None)
                 content = await build(query, spec, out, selection, index, programs, details, traces,
@@ -1553,7 +1639,7 @@ def cli():
     shared.add_argument("--window-id")
     options = shared.add_mutually_exclusive_group()
     options.add_argument("--cache-dir", type=Path, help="Task cache directory (default: output directory)")
-    options.add_argument("--no-cache", action="store_true", help="Do not read or write the local replay cache")
+    options.add_argument("--no-cache", action="store_true", help="Disable replay and shader reading caches")
     catalog = modes.add_parser("scan", parents=[shared], help="Quick overview (.html + .json) or JSON only")
     catalog.add_argument("--start", type=int, default=1)
     catalog.add_argument("--end", type=int, default=0xffffffff)
@@ -1601,6 +1687,8 @@ def cli():
     probe.add_argument("--point", nargs=2, type=int, action="append", default=[], metavar=("X", "Y"),
                        help="Also sample an original texture pixel (top left, repeatable)")
     report = modes.add_parser("report", parents=[shared], help="Fetch cited images and code → interactive HTML")
+    for cmd in (program, study, report):
+        cmd.add_argument("--shader-cache-dir", type=Path, help="Override --cache-dir for shader readings only")
     report.add_argument("recipe", type=Path)
     report.add_argument("--study", type=Path, help="Use a completed study; implies --auto-io and expands reading parts")
     report.add_argument("--reading-dir", type=Path, help="Use separately prepared readings for --study or --shaders")
@@ -1620,8 +1708,12 @@ def cli():
                         help="Embedded preview image format (default: webp; originals stay lossless)")
     report.add_argument("--media", choices=("full", "shared", "none"), default="shared",
                         help="Original media storage: full (.media per report), shared (.rdc-media, default), or none (temp only)")
-    report.add_argument("--no-mesh", action="store_true",
-                        help="Skip exporting Post-VS geometry projection overlays")
+    for cmd in (study, report):
+        projection = cmd.add_mutually_exclusive_group()
+        projection.add_argument("--mesh", dest="no_mesh", action="store_false",
+                                help="Also export Post-VS geometry projection overlays")
+        projection.add_argument("--no-mesh", action="store_true", default=True,
+                                help="Skip geometry export (default); pixel changes use native texture comparisons")
     for cmd in (detail, report):
         cmd.add_argument("--hops", type=int, help="Upstream generations (default 2; 1 with --auto-io)")
         cmd.add_argument("--max-events", type=int, help="Maximum additional upstream events (default 12)")
@@ -1629,6 +1721,8 @@ def cli():
         cmd.add_argument("--trace", type=Path, action="append", default=[],
                          help="A matching pixel history receipt; repeat for multiple resources")
     args = parser.parse_args()
+    if args.no_cache and getattr(args, "shader_cache_dir", None):
+        parser.error("--shader-cache-dir cannot be combined with --no-cache")
     try:
         asyncio.run(run(args))
     except Exception as error:

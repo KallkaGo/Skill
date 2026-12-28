@@ -26,48 +26,50 @@ const effectFocus=(()=>{
     return kind&&p?.R?.[1]?"R":"RGB";
   }
 
-  function draw(canvas,base,mask,pic,box,flip,location,opacity){
+  function draw(container,base,mask,pic,box,flip,location,count){
     const {width:w,height:h}=pic,[l,t,r,b]=box,cw=r-l,ch=b-t;
     const scale=Math.min(1600/Math.max(cw,ch),Math.max(1,1000/cw));
-    const W=canvas.width=Math.max(1,Math.round(cw*scale));
-    const H=canvas.height=Math.max(1,Math.round(ch*scale));
-    const g=canvas.getContext("2d");
-    g.save();
-    if(flip){g.translate(0,H);g.scale(1,-1)}
-    if(mask){
-      if(mask.naturalWidth!==w||mask.naturalHeight!==h)throw Error("变化图尺寸不匹配");
-      // Tint the mask first, then paint the picture behind it. No pixel readback.
-      g.imageSmoothingEnabled=scale<1;
-      g.drawImage(mask,l,t,cw,ch,0,0,W,H);
-      g.globalCompositeOperation="source-in";
-      g.fillStyle="rgba(255,119,12,"+opacity+")";
-      g.fillRect(0,0,W,H);
-      g.globalCompositeOperation="destination-over";
+    const W=Math.max(1,Math.round(cw*scale)),H=Math.max(1,Math.round(ch*scale));
+    const layers=[];
+    function layer(){
+      const canvas=el("canvas","");
+      canvas.width=W;canvas.height=H;
+      layers.push(canvas);
+      const g=canvas.getContext("2d");
+      if(flip){g.translate(0,H);g.scale(1,-1)}
+      return g;
     }
-    g.imageSmoothingEnabled=true;
-    g.imageSmoothingQuality="high";
-    const sx=base.naturalWidth/w,sy=base.naturalHeight/h;
-    g.drawImage(base,l*sx,t*sy,cw*sx,ch*sy,0,0,W,H);
-    g.restore();
-    if(!location)return;
-    const [x,y,x2,y2]=location;
-    g.scale(W/w,H/h);
-    if(flip){g.translate(0,h);g.scale(1,-1)}
-    g.fillStyle="#08121d66";
-    g.beginPath();g.rect(0,0,w,h);g.rect(x,y,x2-x,y2-y);g.fill("evenodd");
-    for(const [color,size] of [["#141922",.005],["#fff",.0025]]){
-      g.lineWidth=w*size;g.strokeStyle=color;
-      g.strokeRect(x,y,x2-x,y2-y);
+    const image=layer(),sx=base.naturalWidth/w,sy=base.naturalHeight/h;
+    image.imageSmoothingQuality="high";
+    image.drawImage(base,l*sx,t*sy,cw*sx,ch*sy,0,0,W,H);
+    const tint=mask&&layer();
+    if(tint){
+      const area=cw*ch,opacity=count>area*.4 ? .14 : count>area*.14 ? .33 : .86;
+      tint.imageSmoothingEnabled=scale<1;
+      tint.drawImage(mask,l,t,cw,ch,0,0,W,H);
+      tint.globalCompositeOperation="source-in";
+      tint.fillStyle="rgba(255,119,12,"+opacity+")";
+      tint.fillRect(0,0,W,H);
     }
+    // The full-view locator stays above both layers, even with the tint hidden.
+    if(location){
+      const g=layer(),[x,y,x2,y2]=location;
+      g.scale(W/w,H/h);
+      g.fillStyle="#08121d66";
+      g.beginPath();g.rect(0,0,w,h);g.rect(x,y,x2-x,y2-y);g.fill("evenodd");
+      for(const [color,size] of [["#141922",.005],["#fff",.0025]]){
+        g.lineWidth=w*size;g.strokeStyle=color;
+        g.strokeRect(x,y,x2-x,y2-y);
+      }
+    }
+    container.replaceChildren(...layers);
+    return tint?.canvas;
   }
 
-  function render(container,n,v,ch,pics,masks,{box,mark,location}){
+  async function prepare(container,n,v,ch,pics,matte){
     const pic=pics[v.key];
-    if(!pic?.rgb)return "没有可用的输出预览";
+    if(!pic?.rgb)throw Error("没有可用的输出预览");
     const {width:w,height:h}=pic,depth=isDepth(n,v),name=label(n,v,ch,pics);
-    const [idx,count]=v.change?.planes?.[ch]||[];
-    const matte=mark&&count>0&&count<w*h&&idx>=0?masks?.[idx]:null;
-    const [l,t,r,b]=box,area=(r-l)*(b-t);
     // RT0 supplies spatial context only. Use the same native coordinates
     // even if its own viewer thumbnail is smaller or uses another display flip.
     const rt0=bound(n)?.rt_slots?.[0];
@@ -77,15 +79,19 @@ const effectFocus=(()=>{
     const alpha=!depth&&ch==="A"&&pic.alpha;
     const url=context?rt.rgb:alpha||pic.rgb;
     const source=context?"用同一笔的颜色画面定位":depth?"附件预览":alpha?"A 通道底图":"颜色底图";
-    const caption=[n.title,source,matte&&("橙色："+name+"的变化位置")].filter(Boolean).join(" · ");
-    const canvas=el("canvas","");
-    canvas.setAttribute("role","img");canvas.setAttribute("aria-label",caption);
-    container.replaceChildren(canvas);
-    const opacity=count>area*.4 ? .14 : count>area*.14 ? .33 : .86;
-    Promise.all([loadImage(url),matte&&loadImage(matte)]).then(([base,mask])=>{
-      draw(canvas,base,mask,pic,box,!!v.flipY,location,opacity);
-    }).catch(()=>canvas.replaceWith(el("span","预览或变化图无法显示")));
-    return caption;
+    const caption=[n.title,source].filter(Boolean).join(" · ");
+    const [base,mask]=await Promise.all([loadImage(url),matte&&loadImage(matte).catch(()=>null)]);
+    const canMark=mask?.naturalWidth===w&&mask.naturalHeight===h;
+    container.setAttribute("role","img");
+    let overlay;
+    function frame(box,location){
+      overlay=draw(container,base,canMark?mask:null,pic,box,!!v.flipY,location,v.change?.planes?.[ch]?.[1]);
+    }
+    function mark(on){
+      if(overlay)overlay.hidden=!on;
+      container.setAttribute("aria-label",on&&overlay?caption+" · 橙色："+name+"的变化位置":caption);
+    }
+    return {frame,mark,canMark};
   }
-  return {isDepth,label,channel,render};
+  return {isDepth,label,channel,prepare};
 })();

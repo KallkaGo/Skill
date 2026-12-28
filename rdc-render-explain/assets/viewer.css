@@ -281,6 +281,7 @@ h3{font-size:15px}
 .segments{display:inline-flex;align-items:center;flex-wrap:nowrap;gap:1px;padding:3px;border-radius:9px;background:var(--selected)}
 .segments button{color:var(--quiet);border-radius:6px;min-height:26px;padding:3px 9px;font-size:13px}
 .segments button.on,.segments button.on:hover:not(:disabled){background:var(--raised);color:var(--ink);box-shadow:var(--lift)}
+#highlightMode::before{content:"";width:8px;height:8px;border-radius:50%;background:#fa753b}
 #channels button{font:500 12.5px var(--mono);min-width:29px}
 #channels [data-channel=R]{color:#bf3131}
 #channels [data-channel=G]{color:#16723d}
@@ -296,6 +297,8 @@ h3{font-size:15px}
 #stage.isolated{background-color:var(--matte);background-image:repeating-conic-gradient(#ffffff19 0 25%,transparent 0 50%);background-size:22px 22px}
 #noChange{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:var(--ink);pointer-events:none;line-height:1.8}
 #noChange span{font-size:13px;color:var(--body)}
+#stage.highlighted #noChange{background:#10101866;color:#fff}
+#stage.highlighted #noChange span{color:#e5e5ea}
 /* Keep the image, comparison slider and pointer coordinates inside the same fitted rectangle. */
 #surface{position:relative;width:min(100cqw,100cqh * var(--ratio));height:min(100cqh,100cqw / var(--ratio))}
 canvas{display:block}

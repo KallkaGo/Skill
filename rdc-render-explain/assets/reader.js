@@ -124,30 +124,42 @@ const reader=(()=>{
     onward.append(icon("next"));onward.className="primary";
     caption.append(onward);body.append(caption);
   }
-  function illustrate(body,n,v,g){
+  async function illustrate(body,n,v,g){
     const ch=effectFocus.channel(n,v),pic=images[v.key],depth=effectFocus.isDepth(n,v);
     const ref=index.get(g.lead.guide?.focus),rv=ref&&main(ref),rp=rv&&images[rv.key];
     const aligned=rp&&rp.width===pic.width&&rp.height===pic.height&&!!v.flipY===!!rv.flipY;
     const box=aligned?rv.focusBoxes?.[effectFocus.channel(ref,rv)]:v.focusBoxes?.[ch];
     const local=box&&(box[2]-box[0]<pic.width||box[3]-box[1]<pic.height);
-    const plane=v.change?.planes?.[ch];
-    const hasMask=plane&&plane[0]>=0&&plane[1]>0&&plane[1]<pic.width*pic.height;
+    const [idx,count]=v.change?.planes?.[ch]||[];
+    const ownStep=g===groupOf(n);
+    const needsMask=(ownStep||depth)&&idx>=0&&count>0&&count<pic.width*pic.height;
     const figure=el("figure","","readFigure"),image=el("div","","effectImage");
     const tools=el("figcaption","","imageTools");
-    let wide=false,mark=depth&&hasMask;
+    figure.append(image,tools);body.append(figure);
+    const matte=needsMask?data.masks?.[idx]:null;
+    let preview;
+    try{preview=await effectFocus.prepare(image,n,v,ch,images,matte)}
+    catch{image.textContent="预览无法显示";return}
+    if(!figure.isConnected)return;
+    let wide=false,mark=depth&&preview.canMark;
     const frame=btn("",()=>{wide=!wide;paint()});
-    const show=btn("",()=>{mark=!mark;paint()});
-    if(hasMask&&g===groupOf(n))tools.append(show);
+    const show=btn("",()=>{mark=!mark;updateMark()});
+    if(ownStep&&preview.canMark)tools.append(show);
+    else if(needsMask&&!preview.canMark)tools.append(el("span","变化图无法显示"));
     if(local)tools.append(frame);
+    show.title="橙色表示"+effectFocus.label(n,v,ch)+"变化的位置";
+    function updateMark(){
+      preview.mark(mark);
+      show.textContent=mark?"隐藏标记":"标出变化";
+      pressed(show,mark);
+    }
     function paint(){
       const area=local&&!wide?box:[0,0,pic.width,pic.height];
       frame.textContent=wide?"回到局部":"看全图";
-      show.textContent=mark?"隐藏标记":"标出变化";
-      show.title="橙色表示"+effectFocus.label(n,v,ch)+"变化的位置";
-      pressed(show,!!mark);
-      effectFocus.render(image,n,v,ch,images,data.masks,{box:area,mark,location:wide&&box});
+      preview.frame(area,wide&&box);
+      updateMark();
     }
-    figure.append(image,tools);body.append(figure);paint();
+    paint();
   }
 
   // Unmapped texture reads still appear in Flow, without a speculative code link.

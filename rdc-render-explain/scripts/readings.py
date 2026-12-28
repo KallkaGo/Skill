@@ -5,8 +5,11 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from pathlib import Path, PureWindowsPath
+from queue import SimpleQueue
 
 from fusion import FusionError, binding_summary, connect, read_many, unwrap
 
@@ -41,13 +44,19 @@ def valid_program(program, stage):
             and type(program.get("lines")) is int and program["lines"] > 0)
 
 
-def reading_job(script, action, base, work, receipt, args, *options):
+def reading_command(script, action, base, work, args, *options):
     # The executable is always from the installed Skill, never a path in a receipt.
     cmd = [sys.executable, "-B", "-X", "utf8", str(script), action, str(base), "--work", str(work), *options]
+    directory = getattr(args, "shader_cache_dir", None) or getattr(args, "cache_dir", None)
     if getattr(args, "no_cache", False):
         cmd.append("--no-cache")
-    elif getattr(args, "cache_dir", None):
-        cmd.extend(["--cache-dir", str(args.cache_dir)])
+    elif directory:
+        cmd.extend(["--cache-dir", str(directory)])
+    return cmd
+
+
+def reading_job(script, action, base, work, receipt, args, *options):
+    cmd = reading_command(script, action, base, work, args, *options)
     result = subprocess.run(cmd, input=json.dumps(receipt), capture_output=True, encoding="utf-8")
     if result.returncode:
         raise ValueError(f"Shader {action}: {result.stderr.strip()}")
@@ -73,7 +82,59 @@ def load_readings(args, path, receipt, programs):
             program["_edition"] = edition
 
 
+@contextmanager
+def prepare_readings(cmd, work, result, scope, required):
+    # Do not block replay on a busy helper's stdin or on large output/diagnostics.
+    messages = SimpleQueue()
+
+    def feed():
+        try:
+            with process.stdin as pipe:
+                for line in iter(messages.get, None):
+                    pipe.write(line + "\n")
+                    pipe.flush()
+        except BrokenPipeError:
+            pass  # The helper's diagnostic below identifies the failed input.
+
+    with (tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err,
+          subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=err, encoding="utf-8") as process,
+          ThreadPoolExecutor(max_workers=1) as writer):
+        sent = writer.submit(feed)
+        try:
+            yield messages.put
+            sent.result()
+            if process.wait():
+                err.seek(0)
+                raise ValueError(f"Shader prepare: {err.read().decode('utf-8').strip()}")
+            out.seek(0)
+            plan = json.load(out)
+            if (not isinstance(plan, dict) or plan.get("scope") != scope
+                    or plan.get("required") != sorted(set(required))
+                    or type(plan.get("programs")) is not int or plan["programs"] < 1
+                    or not (work / "requests.json").is_file()):
+                raise ValueError("Shader prepare: inconsistent reading plan")
+            result["readingPlan"] = plan
+        except BaseException:
+            messages.put(None)
+            if process.poll() is None:
+                process.kill()
+            raise
+
+
 async def shaders(args, path, folder):
+    async with shader_batch(args, path, folder) as result:
+        return result
+
+
+@asynccontextmanager
+async def shader_batch(args, path, folder):
+    """Yield static sources first. Commit the reading plan only after the caller's media work."""
+    with ExitStack() as tasks:
+        result = await collect_shaders(args, path, folder, tasks)
+        yield result
+
+
+async def collect_shaders(args, path, folder, tasks):
     programs = dict.fromkeys(target(v) for v in args.targets)
     script = reconstruct_script()
     helper = script.with_name("readable.py")
@@ -117,8 +178,8 @@ async def shaders(args, path, folder):
             raise ValueError(f"E{eid}:{stage}: inconsistent reconstruction receipt")
         return record
 
-    # Only independent local processes run concurrently. Consume results and cache in target order.
-    entries, jobs, binaries = [], {}, {}
+    # Only local processes run concurrently. Consume completions and update SQLite on this thread.
+    ready, jobs = SimpleQueue(), {}
     with ThreadPoolExecutor(max_workers=3) as pool:
         async with connect(path, args.window_id, cache=cache) as query:
             can_export = False
@@ -143,6 +204,7 @@ async def shaders(args, path, folder):
                                 or len(saved["hlsl"].splitlines()) != saved["lines"]):
                             raise ValueError(f"E{eid}:{stage}: inconsistent cached reconstruction")
                         records[stage, sid] = saved
+                        ready.put((stage, sid))
                         continue
                 if not can_export:
                     listing = unwrap(await query("list_backend_tools"))
@@ -161,40 +223,69 @@ async def shaders(args, path, folder):
                 programs[eid, stage] = sid = raw["shader"]["sid"]
                 if (stage, sid) not in jobs:
                     jobs[stage, sid] = pool.submit(reconstruct, eid, stage, sid)
+                    jobs[stage, sid].add_done_callback(lambda _, key=(stage, sid): ready.put(key))
                     records[stage, sid] = None
 
+        entries, groups = [], {}
         for (eid, stage), sid in programs.items():
+            key = stage, sid
             source = folder / f"E{eid}-{stage}" / "shader.raw.hlsl"
-            record = records[stage, sid]
-            if record is None:
-                record = records[stage, sid] = jobs[stage, sid].result()
+            entry = dict(eid=eid, stage=stage, sid=sid, file=source.relative_to(folder.parent).as_posix())
+            uses = groups.setdefault(key, [])
+            if not uses:
+                binary = source.parent.with_suffix(".bin")
+                if key in jobs:
+                    entry["bytecode"] = binary.relative_to(folder.parent).as_posix()
+                elif records[key].get("binary"):
+                    with binary.open("xb") as f:
+                        f.write(base64.b64decode(records[key]["binary"], validate=True))
+                    entry["bytecode"] = binary.relative_to(folder.parent).as_posix()
+            elif "bytecode" in uses[0]:
+                entry["bytecode"] = uses[0]["bytecode"]
+            uses.append(entry)
+            entries.append(entry)
+
+        result = dict(shaders=entries)
+        send, stream = None, False
+        complete = all("bytecode" in e for e in entries)
+        # Legacy raw-only replay cache: keep the raw receipt unless a reading was requested.
+        if mode != "off" and helper.is_file() and (complete or mode or metadata or focus):
+            work = folder / "reading"
+            required = [f"{eid}:{stage}" for eid, stage in focus]
+            options = ["--scope", mode or "key", "--ruri", str(ruri)]
+            if metadata:
+                options.extend(["--metadata", str(metadata)])
+            if required:
+                options.extend(["--key-shaders", *required])
+            stream = complete and helper.with_name("worklist.py").is_file()
+            if stream:
+                options.append("--stream")
+            cmd = reading_command(helper, "prepare", folder.parent, work, args, *options)
+            send = tasks.enter_context(prepare_readings(cmd, work, result, mode or "key", required))
+            if stream:
+                send(json.dumps(result))
+
+        for _ in groups:
+            key = ready.get()
+            stage, sid = key
+            if key in jobs:
+                record = jobs[key].result()
                 if cache is not None:
                     cache.put("reconstruction", dict(stage=stage, sid=sid, tools=versions), record)
             else:
-                source.parent.mkdir()
-                source.write_bytes(record["hlsl"].encode("utf-8"))
-            entry = dict(eid=eid, stage=stage, sid=sid, profile=record["profile"],
-                         file=source.relative_to(folder.parent).as_posix(), lines=record["lines"])
-            if record.get("binary"):
-                if (stage, sid) not in binaries:
-                    binary = source.parent.with_suffix(".bin")
-                    if not binary.exists():
-                        with binary.open("xb") as f:
-                            f.write(base64.b64decode(record["binary"], validate=True))
-                    binaries[stage, sid] = binary.relative_to(folder.parent).as_posix()
-                entry["bytecode"] = binaries[stage, sid]
-            entries.append(entry)
-    result = dict(shaders=entries)
-    if mode != "off" and helper.is_file():
-        if not all("bytecode" in e for e in entries) and not (mode or metadata or focus):
-            return result  # Legacy raw-only replay cache, without a reading request.
-        options = ["--scope", mode or "key", "--ruri", str(ruri)]
-        if metadata:
-            options.extend(["--metadata", str(metadata)])
-        if focus:
-            options.extend(["--key-shaders", *(f"{eid}:{stage}" for eid, stage in focus)])
-        result["readingPlan"] = reading_job(helper, "prepare", folder.parent, folder / "reading",
-                                            result, args, *options)
+                record = records[key]
+            for i, entry in enumerate(groups[key]):
+                if i or key not in jobs:
+                    source = folder.parent / entry["file"]
+                    source.parent.mkdir()
+                    source.write_bytes(record["hlsl"].encode("utf-8"))
+                entry.update(profile=record["profile"], lines=record["lines"])
+                if stream and not i:
+                    send(json.dumps(dict(eid=entry["eid"], stage=stage, profile=entry["profile"], lines=entry["lines"])))
+        if send:
+            if not stream:
+                send(json.dumps(result))
+            send(None)
     return result
 
 

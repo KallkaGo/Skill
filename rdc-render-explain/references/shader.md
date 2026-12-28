@@ -10,8 +10,10 @@
 
 1. 选中实际绘制后，`study` 或 `shaders` 默认准备 `key` 模式。已知关键程序时用 `--key-shaders 48:vs 48:ps` 要求它们必须有重构版，**不要**用它替代全部阶段的导出。明确要求重构所有源码才用 `--readable full`；只要原始反编译时用 `--readable off`。无关的概览、速览、非 DX 代码不走此流程。
 2. 用户给元数据时先核对明文字节码与变体的对应关系，按上述工作单说明传 `--metadata <配对目录或索引>`。若此时还不知道实际变体，先取完整原稿，配对后从底稿离线 `prepare` 到新目录，成稿追加 `--reading-dir <新目录>`。没有可靠映射时仍可按原稿重构，不能猜字段。
-3. 读 `<底稿名>.media/reading/requests.json`。先处理必选项，再按实际输出、材质或最终消费者补选。即便 `pending` 为空，也要确认关键效果已覆盖。对每份未命中的关键程序写 `shader.readable.hlsl` 和 `review.json`。共用程序只写一次，仍逐笔核实本轮绑定、常量和画面。节点的 `code` 只讲本次证据与重点，不要复制整个函数库。
-4. 用显式的 `report --study` 或 `report --shaders` 自动核对并嵌入结果；`--cache-dir` 或 `--no-cache` 两端保持一致。检查 `reading_plan.warnings`、`readable_programs`、`named_programs` 和 `missing_shader_sources`。原稿完整不等于重构完成。缓存只存静态程序，不参与本次常量取值、资源访问证明或分支判定。
+3. `<底稿名>.media/reading/.worklist.sqlite` 出现后，按 `shader-reconstruction/references/readable.md` 的 `next → check` 循环领取，不等摘要或整批清单。优先用 `parts.json` 组合已核对函数和新的差异段，无法确认的计算保留原式。查看实时 `status`，先完成必选项，再按实际输出和消费者补选。旧工作单仍可直接写两份文件。即使全部命中，也要逐笔核实本轮绑定、常量和画面；节点的 `code` 只讲本次证据。
+4. 用显式的 `report --study` 或 `report --shaders` 自动复核并嵌入结果。检查 `reading_plan.warnings`、`readable_programs`、`named_programs` 和 `missing_shader_sources`。原稿完整不等于重构完成。命中的静态程序不证明本次分支执行或资源访问。
+
+重构库默认在工作区的 `analysis`。如果给 RDC 传了 `--cache-dir`，重构库也会随它走。要让不同回放缓存共用一份重构库，给 `study`、`shaders` 和 `report` 指定同一个 `--shader-cache-dir`；调用 `readable.py` 时对应使用 `--cache-dir`。禁用两种持久缓存用 `--no-cache`，仍会生成本轮工作单。
 
 报告的 **HLSL** 只显示已核对的重构版，标明「关键计算」或「完整重构」。从阶段和计算段定位，复制与保存只导出当前重构稿。未重构时不回退到其他版本。`named_programs` 统计本地命名结果；实际展示范围看 `readable_programs`。
 

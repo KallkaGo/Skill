@@ -36,7 +36,8 @@
 .imageTools:empty{display:none}
 .imageTools button{font-size:13px;padding:6px 9px}
 .imageTools button:hover:not(:disabled){background:#ffffff21;color:white}
-.imageTools .on:before{content:"";width:9px;height:9px;border-radius:50%;background:#ff770c}
+.imageTools [aria-pressed]:before{content:"";width:9px;height:9px;border-radius:50%;box-shadow:inset 0 0 0 1px #fffb}
+.imageTools .on:before{background:#ff770c;box-shadow:none}
 .readCaption{display:flex;align-items:center;gap:clamp(18px,4vw,64px);justify-content:space-between;margin-top:22px}
 .readText{font-size:clamp(16px,1.45vw,18px);line-height:1.85;max-width:40em;color:var(--body);text-wrap:pretty}
 .readCaption .primary{flex:none;font-size:15px;padding:11px 16px}

@@ -28,6 +28,8 @@ class ReplayCache:
         self.hits = Counter()
         self.fresh = Counter()
         self.requests = 0
+        self.texture_batches = Counter()
+        self.texture_formats = Counter()
         self.wait_ns = Counter()
         self.query_limit = None
         self.query_start = 0
@@ -63,6 +65,8 @@ class ReplayCache:
         self.scope += f":{self.generation}"
         self.recovery.attempt["discarded_requests"] = self.requests
         self.requests = 0
+        self.texture_batches.clear()
+        self.texture_formats.clear()
         self.hits.clear()
         self.fresh.clear()
         self.wait_ns.clear()
@@ -91,6 +95,11 @@ class ReplayCache:
         if hit:
             return hit[0] if kind == "export_texture" else json.loads(hit[0])
         return None
+
+    def contains(self, kind, params):
+        """Plan a batch without loading large images or counting a speculative hit."""
+        return self.db is not None and self.db.execute(
+            "SELECT 1 FROM records WHERE scope=? AND key=?", self._key(kind, params)).fetchone() is not None
 
     def get(self, kind, params):
         value = self._read(kind, params)
@@ -141,15 +150,34 @@ class ReplayCache:
             self.db.execute("INSERT OR REPLACE INTO records VALUES (?, ?, ?)",
                             (*self._key(kind, params), value))
 
+    def put_textures(self, eid, items):
+        """One transaction per verified batch, with just one image in memory at a time."""
+        if self.db is None:
+            return
+
+        def records():
+            for item in items:
+                key = dict(event_id=eid, resource_id=item["resource_id"], format=item["format"])
+                yield (*self._key("export_texture", key), Path(item["output_path"]).read_bytes())
+
+        with self.db:
+            self.db.executemany("INSERT OR REPLACE INTO records VALUES (?, ?, ?)", records())
+
     def invalidate(self, kind, params):
         if self.db is not None:
             with self.db:
                 self.db.execute("DELETE FROM records WHERE scope=? AND key=?", self._key(kind, params))
 
     def stats(self):
-        return dict(enabled=self.db is not None, requests=self.requests, hits=sum(self.hits.values()),
-                    reused=dict(self.hits), fetched=dict(self.fresh),
-                    wait_ms={k: round(v / 1_000_000, 1) for k, v in self.wait_ns.most_common()})
+        result = dict(enabled=self.db is not None, requests=self.requests, hits=sum(self.hits.values()),
+                      reused=dict(self.hits), fetched=dict(self.fresh),
+                      wait_ms={k: round(v / 1_000_000, 1) for k, v in self.wait_ns.most_common()})
+        if items := self.fresh["export_texture"]:
+            batches = self.texture_batches.total()
+            singles = items - sum(size * count for size, count in self.texture_batches.items())
+            result["texture_exports"] = dict(items=items, calls=singles + batches, batches=batches, singles=singles)
+            result["texture_formats"] = dict(self.texture_formats)
+        return result
 
     def work(self):
         return dict(limit=self.query_limit, spent=self.fresh.total() - self.query_start, limited=bool(self.skipped),
@@ -178,16 +206,32 @@ class ReplayCache:
                     budget["limited"] = True
                     budget["skipped"] = dict(Counter(budget["skipped"]) + Counter(work["skipped"]))
 
+    def fits_budget(self, cost):
+        return self.query_limit is None or self.fresh.total() - self.query_start + cost <= self.query_limit
+
     def check_budget(self, key, cost=1, *, reserve=0):
-        if self.query_limit is not None and self.fresh.total() - self.query_start + cost + reserve > self.query_limit:
+        if not self.fits_budget(cost + reserve):
             self.skipped[key] += cost
             raise QueryLimit(f"达到回溯查询上限 {self.query_limit}，未查 {key}（--max-queries）")
 
     def _charge(self, name, args, *, reserve=0):
         key = args["tool_name"] if name == "call_backend_tool" else name
         cost = len(args["points"]) if self.query_limit is not None and name == "probe_pixels" else 1
-        self.check_budget(key, cost, reserve=reserve)
+        previews = 0
+        if name == "export_textures":
+            # TGA previews piggyback on native comparisons, but are still report media.
+            # Count them in export telemetry, never against the evidence budget.
+            key, cost = "export_texture", len(args["items"])
+            if self.query_limit is not None:
+                previews = sum(item["format"] == "TGA" for item in args["items"])
+        self.check_budget(key, cost - previews, reserve=reserve)
+        self.query_start += previews
         self.fresh[key] += cost
+        if name == "export_textures":
+            self.texture_batches[cost] += 1
+            self.texture_formats.update(item["format"] for item in args["items"])
+        elif name == "export_texture":
+            self.texture_formats[args.get("format", "PNG")] += 1
 
     def _remember(self, name, args, value, *, scan=False):
         if self.db is None or not isinstance(value, dict) or value.get("ok") is False:
@@ -367,6 +411,9 @@ class ReplayCache:
             label = name
             if name == "export_texture" and args.get("format"):
                 label += ":" + args["format"]
+            elif name == "export_textures":
+                formats = {item["format"] for item in args["items"]}
+                label += ":" + (next(iter(formats)) if len(formats) == 1 else "mixed")
             elif name == "batch_query":
                 tools = {q["arguments"].get("tool_name", q["tool"]) for q in args["queries"]}
                 label += ":" + (next(iter(tools)) if len(tools) == 1 else "mixed")

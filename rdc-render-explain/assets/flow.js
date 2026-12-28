@@ -36,7 +36,6 @@ const flowGraph=(()=>{
   }
   function inspectView(v){
     open(node.views.indexOf(v));
-    if(v.change)$("cumulative").click();
     $("media").scrollIntoView({block:"start"});
   }
   function resources(output,views){

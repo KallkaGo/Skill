@@ -122,7 +122,9 @@
             <div id="texture" data-icon="picture"><span id="viewName"></span><span id="viewCount"></span><span id="viewSize" class="mono" title="原始纹理尺寸"></span></div>
             <div class="flex actions">
               <div class="segments" id="changeMode" role="group" aria-label="显示范围" hidden>
-                <button id="delta">本次变化</button><button id="meshMode">几何投影</button><button id="cumulative">累计结果</button>
+                <button id="delta" title="只显示本次变化像素的原色">本次原色</button>
+                <button id="highlightMode" title="橙色标出所选通道在本次绘制中发生变化的像素">变化高亮</button>
+                <button id="cumulative">累计结果</button><button id="meshMode" hidden>几何投影</button>
               </div>
               <div class="segments" id="channels" role="group" aria-label="纹理通道"></div>
               <button id="compare" data-icon="compare"><span></span></button>

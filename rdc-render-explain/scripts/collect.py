@@ -146,18 +146,20 @@ def _changed_point(mask):
             return left+x, y
 
 
-async def _deltas(query, row, node, events, coverage, info_for, compare, proven):
+def _color_targets(row, node, proven):
     """Auto comparisons are optional. Explicit before/isolate and interval sliders stay untouched."""
-    if row["type"] != "Draw":
-        return
-    eid, b = row["eid"], row["bound"]
     views = {v["rid"]: v for v in node.get("views", ())}
-    slots = b.get("rt_slots") or {}
-    wanted = [(int(slot), rid) for slot, rid in slots.items()
-              if not mrt_unwritten_reason(row, int(slot), rid)
-              and not views.get(rid, {}).get("isolate") and (eid, rid) not in proven]
+    slots = row["bound"].get("rt_slots") or {}
+    return [(int(slot), rid) for slot, rid in slots.items()
+            if not mrt_unwritten_reason(row, int(slot), rid)
+            and not views.get(rid, {}).get("isolate") and (row["eid"], rid) not in proven]
+
+
+async def _deltas(query, row, wanted, events, coverage, info_for, compare, prefetch):
     if not wanted:
         return
+    eid = row["eid"]
+    slots = row["bound"].get("rt_slots") or {}
     try:
         previous = await _previous(query, eid, events, coverage)
     except SessionFailure:
@@ -165,11 +167,30 @@ async def _deltas(query, row, node, events, coverage, info_for, compare, proven)
     except FusionError as exc:
         row["_issues"].update(dict.fromkeys((r for _, r in wanted), str(exc)[:200]))
         return
+
+    async def measure(slot, rid, info):
+        try:
+            delta = dict(deltaFrom=previous, change=await compare(eid, rid, previous, info))
+            if slot is None:
+                row["_ds_delta"] = delta
+            else:
+                row.setdefault("_deltas", {})[slot] = delta
+        except SessionFailure:
+            raise
+        except (FusionError, ValueError) as exc:
+            if slot is None and not isinstance(exc, (FusionError, UnsupportedComparison)):
+                raise
+            row["_issues"][rid] = "缺少可用的原生差分：" + str(exc)[:160]
+
+    # With a tight budget, finish each slot before spending on the next texture's metadata.
+    cache = getattr(query, "cache", None)
+    group = prefetch and (not cache or cache.fits_budget(3 * len(wanted)))
+    targets = []
     for slot, rid in wanted:
         if not previous:
             row["_issues"][rid] = "未找到可对照的紧邻动作"
             continue
-        if list(slots.values()).count(rid) > 1:
+        if slot is not None and list(slots.values()).count(rid) > 1:
             row["_issues"][rid] = "多附件共用资源，无法区分写入视图"
             continue
         try:
@@ -177,12 +198,21 @@ async def _deltas(query, row, node, events, coverage, info_for, compare, proven)
             if not _plain(info):
                 row["_issues"][rid] = "非单层、单 mip、单采样的 2D 目标，需指定子资源"
                 continue
-            delta = await compare(eid, rid, previous, info)
-            row.setdefault("_deltas", {})[slot] = dict(deltaFrom=previous, change=delta)
         except SessionFailure:
             raise
-        except (UnsupportedComparison, FusionError, ValueError) as exc:
+        except (FusionError, ValueError) as exc:
             row["_issues"][rid] = "缺少可用的原生差分：" + str(exc)[:160]
+            continue
+        if group:
+            targets.append((slot, rid, info))
+        else:
+            await measure(slot, rid, info)
+
+    # A failed batch cannot safely be retried as individual exports.
+    if targets:
+        await prefetch(eid, previous, [rid for _, rid, _ in targets])
+    for slot, rid, info in targets:
+        await measure(slot, rid, info)
 
 
 def _plans(active, anchors, proven):
@@ -277,7 +307,7 @@ def _choose(rid, end, writers, consumers, rows, traces, infos, selection, masks,
 
 
 async def supplement(query, active, anchors, traces, spec, programs, rows, coverage,
-                     selection, infos, masks, compare, *, study=None, all_deltas=False):
+                     selection, infos, masks, compare, *, prefetch=None, study=None, all_deltas=False):
     """Collect local evidence and only those upstream samples the report will actually use."""
     async def info_for(eid, rid):
         if rid not in infos:
@@ -288,10 +318,18 @@ async def supplement(query, active, anchors, traces, spec, programs, rows, cover
     by_id = {r["eid"]: r for r in active}
     proven, _ = witnesses(traces, by_id)
     await _shader_sources(query, active, programs)
+    draws = [r for r in active if r["type"] == "Draw"]
+    colors = {r["eid"]: _color_targets(r, anchors[r["eid"]], {} if all_deltas else proven) for r in draws}
+    depth = {r["eid"]: [(None, r["bound"]["depth"])] for r in draws if study and r["bound"].get("depth")}
+    # One info read and two native planes per target. Preserve color-first priority when capped.
+    cache = getattr(query, "cache", None)
+    if depth and (not cache or cache.fits_budget(3 * (sum(map(len, colors.values())) + len(depth)))):
+        for eid, target in depth.items():
+            colors[eid].extend(target)
+        depth.clear()
     for row in active:
         row["_issues"] = {}
-        await _deltas(query, row, anchors[row["eid"]], events, coverage, info_for, compare,
-                      {} if all_deltas else proven)
+        await _deltas(query, row, colors.get(row["eid"]), events, coverage, info_for, compare, prefetch)
         audit = None
         if study and "in_tex" in row["bound"].get("truncated_fields", ()):
             audit = study.descriptors[str(row["eid"])] = dict(pages=[])
@@ -306,7 +344,9 @@ async def supplement(query, active, anchors, traces, spec, programs, rows, cover
                     audit["reason"] = row["_access_gap"]
 
     if study:
-        await study.probe(query, active, anchors, traces, events, coverage, info_for, compare, infos, masks)
+        for eid, target in depth.items():
+            await _deltas(query, by_id[eid], target, events, coverage, info_for, compare, prefetch)
+        await study.probe(query, active, anchors, traces, events, info_for, infos, masks)
         proven, _ = witnesses(traces, by_id)
     plans, writers, consumers = _plans(active, anchors, proven)
     mask_urls = list(masks)
