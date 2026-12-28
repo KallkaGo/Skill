@@ -127,14 +127,14 @@ async def shaders(args, path, folder):
 
 
 @asynccontextmanager
-async def shader_batch(args, path, folder):
+async def shader_batch(args, path, folder, *, bound=None):
     """Yield static sources first. Commit the reading plan only after the caller's media work."""
     with ExitStack() as tasks:
-        result = await collect_shaders(args, path, folder, tasks)
+        result = await collect_shaders(args, path, folder, tasks, bound=bound)
         yield result
 
 
-async def collect_shaders(args, path, folder, tasks):
+async def collect_shaders(args, path, folder, tasks, *, bound=None):
     programs = dict.fromkeys(target(v) for v in args.targets)
     script = reconstruct_script()
     helper = script.with_name("readable.py")
@@ -157,12 +157,12 @@ async def collect_shaders(args, path, folder, tasks):
     if ruri.suffix.lower() == ".exe" and ruri.with_suffix(".dll").is_file():
         versions["assembly"] = tool_version(ruri.with_suffix(".dll"))
     cache = getattr(args, "cache", None)
-    bound, records = {}, {}
+    records = {}
     folder.mkdir()
     if cache is not None:
         cache.recovery.produced.append(folder)
 
-    def reconstruct(eid, stage, sid):
+    def reconstruct(eid, stage, sid, blob):
         dest = folder / f"E{eid}-{stage}"
         result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script), str(dest.with_suffix(".bin")),
                                  str(dest), "--ruri", str(ruri), "--expect-stage", stage],
@@ -173,38 +173,38 @@ async def collect_shaders(args, path, folder, tasks):
         hlsl = (dest / "shader.raw.hlsl").read_bytes().decode("utf-8")
         record = dict(stage=receipt["program"]["stage"], sid=sid, profile=receipt["program"]["profile"],
                       hlsl=hlsl, lines=len(hlsl.splitlines()),
-                      binary=base64.b64encode(dest.with_suffix(".bin").read_bytes()).decode("ascii"))
+                      binary=base64.b64encode(blob).decode("ascii"))
         if receipt["status"] != "generated" or not hlsl.strip() or not valid_program(record, stage):
             raise ValueError(f"E{eid}:{stage}: inconsistent reconstruction receipt")
         return record
 
     # Only local processes run concurrently. Consume completions and update SQLite on this thread.
-    ready, jobs = SimpleQueue(), {}
+    ready, jobs, by_blob = SimpleQueue(), {}, {}
     with ThreadPoolExecutor(max_workers=3) as pool:
         async with connect(path, args.window_id, cache=cache) as query:
             can_export = False
-            if cache is not None:
+            if bound is None and cache is not None:
+                bound = {}
                 requests = [dict(event_id=e) for e in dict.fromkeys(e for e, _ in programs)]
                 async for request, item in read_many(query, "get_bindings", requests):
                     eid = request["event_id"]
                     bound[eid] = binding_summary(unwrap(item), eid)["shaders"]
             for eid, stage in programs:
                 # A shader may serve many events. Share only the program, never its bindings.
-                if cache is not None:
+                if bound is not None:
                     sid = bound[eid].get(stage)
                     if not sid:
                         raise FusionError(f"No bound shader for E{eid}:{stage}")
                     programs[eid, stage] = sid
                     if (stage, sid) in records:
                         continue
-                    saved = cache.get("reconstruction", dict(stage=stage, sid=sid, tools=versions))
+                    saved = cache.get("reconstruction", dict(stage=stage, sid=sid, tools=versions)) if cache else None
                     if saved is not None:
                         if (not valid_program(saved, stage) or saved["sid"] != sid
                                 or not isinstance(saved.get("hlsl"), str) or not saved["hlsl"].strip()
                                 or len(saved["hlsl"].splitlines()) != saved["lines"]):
                             raise ValueError(f"E{eid}:{stage}: inconsistent cached reconstruction")
                         records[stage, sid] = saved
-                        ready.put((stage, sid))
                         continue
                 if not can_export:
                     listing = unwrap(await query("list_backend_tools"))
@@ -218,12 +218,19 @@ async def collect_shaders(args, path, folder, tasks):
                     raw = unwrap(raw["result"])
                 if (raw["eid"] != eid or raw["stage"] != stage or not dest.samefile(raw["dest"])
                         or raw["byte_count"] != dest.stat().st_size
-                        or (cache is not None and raw["shader"]["sid"] != programs[eid, stage])):
+                        or (bound is not None and raw["shader"]["sid"] != programs[eid, stage])):
                     raise FusionError(f"Wrong shader export for E{eid}:{stage}")
                 programs[eid, stage] = sid = raw["shader"]["sid"]
                 if (stage, sid) not in jobs:
-                    jobs[stage, sid] = pool.submit(reconstruct, eid, stage, sid)
-                    jobs[stage, sid].add_done_callback(lambda _, key=(stage, sid): ready.put(key))
+                    # Only share raw decompilation across independently confirmed SIDs.
+                    # Symbol layouts and per-draw bindings are resolved later, per use.
+                    blob = dest.read_bytes()
+                    task = by_blob.get((stage, blob))
+                    if task is None:
+                        task = pool.submit(reconstruct, eid, stage, sid, blob)
+                        if bound is not None:
+                            by_blob[stage, blob] = task
+                    jobs[stage, sid] = task
                     records[stage, sid] = None
 
         entries, groups = [], {}
@@ -265,17 +272,30 @@ async def collect_shaders(args, path, folder, tasks):
             if stream:
                 send(json.dumps(result))
 
+        # Publish completed key programs first, including byte-identical siblings.
+        # Do not reorder GUI seeks, change representative IDs or wait for unfinished keys.
+        priority = {(stage, programs[eid, stage]) for eid, stage in focus}
+        preferred = {jobs[k] for k in priority if k in jobs}
+        for key in sorted(groups, key=lambda k: k not in priority and jobs.get(k) not in preferred):
+            if key in jobs:
+                jobs[key].add_done_callback(lambda _, key=key: ready.put(key))
+            else:
+                ready.put(key)
         for _ in groups:
             key = ready.get()
             stage, sid = key
             if key in jobs:
                 record = jobs[key].result()
+                shared = record["sid"] != sid
+                if shared:
+                    record = dict(record, sid=sid)
                 if cache is not None:
                     cache.put("reconstruction", dict(stage=stage, sid=sid, tools=versions), record)
             else:
                 record = records[key]
+                shared = True
             for i, entry in enumerate(groups[key]):
-                if i or key not in jobs:
+                if i or shared:
                     source = folder.parent / entry["file"]
                     source.parent.mkdir()
                     source.write_bytes(record["hlsl"].encode("utf-8"))
@@ -324,6 +344,23 @@ def programs_from(path, receipt):
     return programs
 
 
+def share_programs(programs, rows):
+    """Resolve static source aliases before constant checks, not just during live collection."""
+    shared = {}
+    for (_, stage), program in programs.items():
+        if not program.get("_source"):
+            continue
+        sid = program["sid"]
+        prior = shared.setdefault((stage, sid), program)
+        if prior["_source"] != program["_source"] or prior.get("profile") != program.get("profile"):
+            raise ValueError(f"Conflicting sources for {stage} {sid}")
+    for row in rows:
+        for stage, sid in (row.get("bound") or {}).get("shaders", {}).items():
+            if (stage, sid) in shared:
+                # Never copy bindings, constants, or an explicit receipt from a different program.
+                programs.setdefault((row["eid"], stage), shared[stage, sid])
+
+
 def attach_programs(spec, programs):
     """Pool complete source once per stage/SID. Keep bindings and readings event-local."""
     sources, by_event = {}, {}
@@ -336,7 +373,8 @@ def attach_programs(spec, programs):
         old = sources.get(key)
         if old and old["_source"] != program["_source"]:
             raise ValueError(f"E{eid}:{stage}: conflicting sources for {sid}; select matching receipts")
-        sources[key] = program
+        if not old or not old.get("_edition"):
+            sources[key] = program
 
     pool, indices = [], {}
     for node in spec["nodes"]:

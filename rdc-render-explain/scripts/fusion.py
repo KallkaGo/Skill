@@ -421,6 +421,8 @@ def binding_summary(result, eid, *, detailed=False):
                        next_complete=(io.get("out_next_meta") or {}).get("truncated") is False)
         summary["names"] = {s: v["source_name"] for s, v in packet["pipe"]["sh"].items()
                             if v and v.get("source_name")}
+        summary["shader_names"] = {s: name for s, v in packet["pipe"]["sh"].items()
+                                   if v and isinstance(name := v.get("resource_name") or v.get("name"), str) and name}
         if summary["depth"]:
             summary["depth_state"] = state.get("depth")
             summary["depth_meta"] = io["out_ds"].get("meta") or {}

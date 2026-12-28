@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import tempfile
 import time
 import zlib
@@ -20,23 +21,26 @@ from collections import Counter, deque
 from pathlib import Path
 
 from changes import UnsupportedComparison, change_masks, prefetch_planes, preview_surface
-from collect import supplement
+from collect import auto_trace_name, supplement
 from constant_reads import collect_constants, merge_constants
-from contributions import follow
+from contributions import check_boundaries, follow
 from diagnostics import diagnose, needs_state
-from draw_io import assess, scope
+from draw_io import assess, check_materials, scope
 from effect_focus import prepare_focus
+from evidence import proof_point
 from fusion import (FusionError, RestartAnalysis, SessionFailure, actions, check_view, connect, identity,
                     inspect_bindings, read_many, samples, scan, selected_actions, supports, trace, unwrap)
 from mesh import export_projection
-from overview import (FULL_FRAME, empty_work, first_look_node, frame_events, mrt_unwritten_reason, overview,
+from overview import (FULL_FRAME, WORK, bind_views, empty_work, first_look_node, frame_events, mrt_unwritten_reason, overview,
                       rid_may_be_written, selected_rows)
 from pixels import index_trace
 from readings import (STAGES, attach_programs, load_readings, programs_from, reader_spec, reading,
-                      shader_batch, shader_digest, shaders)
+                      shader_batch, shader_digest, shaders, share_programs)
 from replay_cache import ReplayCache
-from sources import complete_sources, local_receipts
-from study import Study, apply_study, inventory, locate, preview_hints, same_inputs, sheet, study_rows, write_text
+from sources import complete_sources, local_receipts, merge_details, report_branches
+from study import (Study, apply_study, confirm_operations, fill_operations, fill_study_facts,
+                   inventory, locate, preview_hints, same_inputs,
+                   series_notes, sheet, study_rows, study_scope, write_text)
 from texture_exports import cached_preview, export_textures, temporary_preview
 from upstream import needs_detail, walk
 
@@ -160,7 +164,7 @@ def positive(n):
     return n
 
 
-def validate(spec, programs):
+def validate(spec, programs, *, auto_facts=False):
     spec.pop("quality", None)
     spec.pop("shaderPrograms", None)
     if spec["mode"] not in ("frame", "region", "mark") or not spec["title"].strip():
@@ -182,6 +186,13 @@ def validate(spec, programs):
             ids = node.get(key, [])
             if not isinstance(ids, list) or not all(isinstance(r, str) and r for r in ids):
                 raise ValueError(f"EID {eid}: {key} must contain resource ID strings")
+        links = node.get("links", [])
+        if not isinstance(links, list) or any(not isinstance(link, dict) or not isinstance(link.get("rid"), str)
+                                              or not isinstance(link.get("why"), str) or "from" not in link for link in links):
+            raise ValueError(f"E{eid}: links require from, rid and why")
+        check_boundaries(node)
+        if not isinstance(node.get("constants", []), list):
+            raise ValueError(f"E{eid}: expected a list of constant samples in constants")
         focus = node.get("focusSources", [])
         if not isinstance(focus, list) or any(
                 not isinstance(f, dict) or set(f) != {"rid", "use"} or
@@ -193,12 +204,18 @@ def validate(spec, programs):
             if claims.intersection(node.get("boundaries", {})) or claims.intersection(
                     link["rid"] for link in node.get("links", [])):
                 raise ValueError(f"EID {eid}: choose focusSources, links or boundaries per RID")
-        if not node["title"].strip() or not node["note"].strip():
+        note = node.get("note", "")
+        if not node["title"].strip() or not isinstance(note, str) or (not auto_facts and not note.strip()):
             raise ValueError(f"EID {eid}: missing explanation")
+        if "extraNote" in node and (not auto_facts or not isinstance(node["extraNote"], str)):
+            raise ValueError(f"E{eid}: extraNote requires text and a region report with --study")
+        if "displayRid" in node and (not isinstance(node["displayRid"], str) or not node["displayRid"].strip()):
+            raise ValueError(f"E{eid}: displayRid must name an output preview")
         if "story" in node:
             story = node["story"]
             if (not isinstance(story, list) or len(story) != 3
-                    or not all(isinstance(s, str) and s.strip() for s in story)):
+                    or not all(isinstance(s, str) for s in story)
+                    or not story[1].strip() or not auto_facts and not all(s.strip() for s in story)):
                 raise ValueError(f"E{eid}: story needs three phrases: input, operation, visible result")
         materials = node.get("materials", {})
         if not isinstance(materials, dict) or any(
@@ -328,10 +345,19 @@ def preview_code(info):
         return UNORM_PREVIEWS[info["format"]][0]
 
 
-def cached_surface(cache, event, rid, info, directory, index):
-    # A mask can be warm while the requested preview size or codec is new.
+def cached_surface(cache, event, rid, info, directory, index, *, origin=None):
+    # Reuse an unscaled source, not a thumbnail or a lossy report image.
+    if not cache:
+        return None
+    if _source_ext(info) == "png":
+        source = origin or event
+        fmt = cached_preview(cache, source, rid)
+        if fmt and (origin or fmt == "TGA"):
+            path = directory / f"preview-{index}.{fmt.lower()}"
+            if cache.restore_texture(dict(event_id=source, resource_id=rid, format=fmt), path):
+                return path
     code = preview_code(info)
-    if not cache or not code:
+    if not code:
         return None
     path = directory / f"native-{index}.dds"
     if not cache.restore_texture(dict(event_id=event, resource_id=rid, format="DDS"), path):
@@ -401,7 +427,11 @@ def _source_path(directory, index, eid, info):
     return directory / f"{index:03d}-eid{eid}.{_source_ext(info)}"
 
 
-async def export_source(query, eid, rid, directory, index, info):
+async def export_source(query, eid, rid, directory, index, info, *, temporary=False):
+    if temporary:
+        path = cached_surface(getattr(query, "cache", None), eid, rid, info, directory, index)
+        if path:
+            return path
     path = _source_path(directory, index, eid, info)
     await export_textures(query, eid, [(rid, path)])
     return path
@@ -458,17 +488,31 @@ def encode_source(path, info, event, rid, thumb, image_format, shared_png):
 
 
 async def source_image(query, eid, rid, directory, index, info):
-    return open_source(await export_source(query, eid, rid, directory, index, info), info)
+    return open_source(await export_source(query, eid, rid, directory, index, info, temporary=True), info)
 
 
 def picture_key(eid, rid, info, thumb, image_format):
     from PIL import __version__ as pillow
 
+    if thumb and max(info["width"], info["height"]) <= thumb:
+        thumb = None
     key = [1, pillow, eid, rid, info["format"], info["width"], info["height"],
            info.get("depth", 1), info.get("ms_samples", 1), thumb]
     if image_format != "png":
         key.append(image_format)
+    if info.get("arraysize", 1) != 1 or info.get("mips", 1) != 1:
+        key.extend([info.get("arraysize"), info.get("mips")])
     return key
+
+
+def surface_key(eid, rid, info):
+    # The proof is about the original display surface, independent of encoding.
+    return picture_key(eid, rid, info, None, "png")
+
+
+def warm_preview(cache, key, event, rid, info):
+    return cache and (cache.contains("report_png", key)
+                      or cache.contains("preview_origin", surface_key(event, rid, info)))
 
 
 async def picture(query, eid, rid, directory, index, *, for_marking, thumb=None, cache=None, info=None, dds=None,
@@ -482,9 +526,7 @@ async def picture(query, eid, rid, directory, index, *, for_marking, thumb=None,
     key = picture_key(eid, rid, info, thumb, image_format)
     pic = cache.get("report_png", key) if cache else None
     if archive or pic is None:
-        path = None if archive else cached_surface(cache, eid, rid, info, directory, index)
-        if path is None:
-            path = await export_source(query, eid, rid, directory, index, info)
+        path = await export_source(query, eid, rid, directory, index, info, temporary=not archive)
         if dds is not None and path.suffix == ".dds":
             dds[eid, rid] = path
     if pic is None:
@@ -567,17 +609,7 @@ async def comparison(query, directory, eid, rid, info, previous, dds, masks, cac
     return dict(planes={ch: [slots[i] if i >= 0 else -1, count] for ch, (i, count) in record["planes"].items()})
 
 
-BLOCK_COMPRESSED = ("BC1", "BC2", "BC3", "BC4", "BC5", "BC6", "BC7", "ASTC", "ETC", "EAC")
 _SAFE_SLUG = re.compile(r"[^A-Za-z0-9_-]+")
-
-
-def _static_readonly(rid, info, written_rids):
-    if rid in written_rids:
-        return False
-    fmt = (info.get("format") or "").upper()
-    if fmt.startswith(BLOCK_COMPRESSED):
-        return True
-    return max(info.get("width", 0), info.get("height", 0)) <= 4
 
 
 def _merge_ranges(ranges):
@@ -684,10 +716,105 @@ def _report_action(row):
     return row
 
 
+def _row_evidence(indexed, details):
+    result = dict(indexed)
+    for detail in details:
+        eid = detail["eid"]
+        base = indexed.get(eid)
+        if base and (base["type"] != detail["type"] or base["name"] != detail["name"]):
+            continue
+        if detail.get("bound") or not result.get(eid, {}).get("bound"):
+            result[eid] = detail
+    return result
+
+
+def _registers(node, row, programs, samples, checked):
+    """Reuse the local merge only for this event, its bound shaders and the same automatic receipt."""
+    eid = node["eid"]
+    shaders = row["bound"].get("shaders")
+    result = samples.get(str(eid))
+    old = checked.get(eid)
+    if old and old[0] == shaders and old[1] is result:
+        return old[2]
+    registers = merge_constants(row, programs, result, node.get("constants", []))
+    checked[eid] = shaders, result, registers
+    return registers
+
+
+def _check_anchor(node, row, programs, samples, checked, selection, spec, *, local=False):
+    """Check before automatic deltas. Do not add provisional views or reads to the recipe."""
+    eid = node["eid"]
+    if "constants" in node or str(eid) in samples:
+        _registers(node, row, programs, samples, checked)
+    selected = selection and selection["eid"] == eid
+    if not (node.get("views") or node.get("code") or node.get("materials") or node.get("boundaries")
+            or node.get("displayRid") or selected):
+        return
+    if local:
+        stages = row["bound"]["stage_textures"]
+        if any(not stages.get(s, {}).get("complete") or stages[s].get("errors") for s in row["bound"]["shaders"]):
+            return  # Missing texture stages may still supply an input.
+    pending = report_branches(row, node) if node.get("materials") or node.get("boundaries") else {}
+    check_boundaries(node, pending)
+    preview = dict(node, views=[dict(v) for v in node.get("views", ())])
+    # Automatic collection follows active anchors, so the DSV is included even in frame mode.
+    bind_views(preview, row, inspected=True, include_depth=True, flip_outputs=spec.get("flipOutputs"))
+    if "displayRid" in node and not any(v["rid"] == node["displayRid"] and v.get("role") != "input"
+                                       for v in preview.get("views", ())):
+        raise ValueError(f"E{eid}: displayRid must name an output preview")
+    check_materials(preview, row, programs, pending_sources=pending)
+    if selected:
+        _check_selection(preview, selection)
+
+
+def _check_selection(node, selection):
+    if not node or not any(v["rid"] == selection["rid"] and v.get("flipY", False) == selection["flipY"]
+                           for v in node.get("views", ())):
+        raise ValueError(f"E{selection['eid']}: include the marked view with matching EID, RID and flipY in the report")
+
+
+def preflight(spec, programs, details, traces, constant_samples, selection, *, auto):
+    """Use the same receipt and binding checks as the report, before loading editions or opening Fusion."""
+    if not isinstance(constant_samples, dict):
+        raise ValueError("Expected constantSamples keyed by event")
+    checked = {}
+    details = [_report_action(r) for r in details]
+    local = merge_details([], details) if auto else _row_evidence({}, details)
+    anchors = {n["eid"] for n in spec["nodes"]}
+    if selection:
+        if selection["eid"] not in anchors:
+            _check_selection(None, selection)
+        list(samples(selection, positive(selection["width"]), positive(selection["height"])))
+    for i, node in enumerate(spec["nodes"]):
+        eid = node["eid"]
+        try:
+            for link in node.get("links", ()):
+                proof = link.get("proof")
+                if proof is not None:
+                    # An automatic observation can be produced later in this same report.
+                    name = proof.get("trace") if isinstance(proof, dict) else None
+                    if auto and any(name == auto_trace_name(end, link["rid"]) for end in anchors if end >= eid):
+                        continue
+                    proof_point(eid, link["rid"], proof, traces)
+            row = local.get(eid)
+            if not row or row["type"] not in WORK or not row.get("bound"):
+                continue
+            if not auto or empty_work(row["name"]):
+                # Without automatic collection frame_events resolves the definitive views before any export.
+                if node.get("constants") or str(eid) in constant_samples:
+                    _registers(node, row, programs, constant_samples, checked)
+            elif "stage_textures" in row["bound"]:
+                _check_anchor(node, row, programs, constant_samples, checked, selection, spec, local=True)
+        except ValueError as exc:
+            raise ValueError(f"nodes[{i}] {exc}") from exc
+    return checked
+
+
 async def _build(query, spec, output, selection, index, programs, details, traces, scratch, stack, *,
                  cache=None, stream=False, image_format="png", include_mesh=False,
-                 constant_samples=None, read_constants=False,
-                 media_mode="full", cache_dir=None, source_options=None, phase=None, study=None, all_deltas=False):
+                 constant_samples=None, read_constants=False, checked_constants=None,
+                 media_mode="full", cache_dir=None, source_options=None, phase=None, study=None, all_deltas=False,
+                 series=None, operations=None):
     if media_mode not in ("full", "shared", "none"):
         raise ValueError(f"Unsupported media mode: {media_mode!r}")
     events = {n["eid"] for n in spec["nodes"]}
@@ -719,6 +846,9 @@ async def _build(query, spec, output, selection, index, programs, details, trace
         if events - local.keys():
             raise ValueError(f"Unknown EIDs: {sorted(events - local.keys())}")
         rows = list(local.values())
+    for start, end in comparisons:
+        if any(start < r["eid"] < end and r["type"] != "Marker" for r in rows):
+            raise ValueError(f"E{end}: isolate needs the immediately preceding action; use before alone for an interval")
     if phase:
         phase("prepare")
     proposals = None
@@ -792,7 +922,7 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 if thumb and max(info["width"], info["height"]) <= thumb:
                     thumb = None
                 key = picture_key(event, rid, info, thumb, image_format)
-                if cache and cache.contains("report_png", key):
+                if warm_preview(cache, key, event, rid, info):
                     continue
                 jobs[event, rid] = (info, thumb, key)
                 files.append((rid, scratch / f"preview-{event}-{secrets.token_hex(6)}.tga"))
@@ -818,9 +948,14 @@ async def _build(query, spec, output, selection, index, programs, details, trace
         constant_samples = {}
     if not isinstance(constant_samples, dict):
         raise ValueError("Expected constantSamples keyed by event")
+    if checked_constants is None:
+        checked_constants = {}
     details = [_report_action(r) for r in details]
     if source_options is not None:
         async def collect(active, anchors):
+            if not study:
+                for row in active:
+                    _check_anchor(anchors[row["eid"]], row, programs, constant_samples, checked_constants, selection, spec)
             if study and media_mode == "none":
                 hints.update(preview_hints(active))
             await supplement(query, active, anchors, traces, spec, programs, rows, covered_ranges,
@@ -832,19 +967,21 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     rows_sorted = sorted(rows, key=lambda r: r["eid"])
     row_eids = [r["eid"] for r in rows_sorted]
     row_by_eid = {r["eid"]: r for r in rows_sorted}
-    row_evidence = dict(row_by_eid)
-    for detail in details:
-        deid = detail["eid"]
-        base_row = row_by_eid.get(deid)
-        if base_row and (base_row["type"] != detail["type"] or base_row["name"] != detail["name"]):
-            continue
-        if detail.get("bound") or not (row_evidence.get(deid) or {}).get("bound"):
-            row_evidence[deid] = detail
-    for start, end in comparisons:
-        if any(start < r["eid"] < end and r["type"] != "Marker" for r in rows):
-            raise ValueError(f"E{end}: isolate needs the immediately preceding action; use before alone for an interval")
+    row_evidence = _row_evidence(row_by_eid, details)
     if spec["mode"] != "mark":
         frame_events(spec, rows, details, traces, proposals=proposals)
+        for node in spec["nodes"]:
+            row = row_evidence[node["eid"]]
+            check_materials(node, row, programs)
+            if row["type"] not in WORK or not row.get("bound"):
+                if node.get("constants"):
+                    raise ValueError(f"E{node['eid']}: constant samples need this event's shader bindings")
+            elif node.get("constants") or str(node["eid"]) in constant_samples:
+                _registers(node, row, programs, constant_samples, checked_constants)
+        if not study:
+            attach_programs(spec, programs)
+    if selection:
+        _check_selection(next((n for n in spec["nodes"] if n["eid"] == selection["eid"]), None), selection)
     if phase:
         phase("evidence")
 
@@ -866,8 +1003,15 @@ async def _build(query, spec, output, selection, index, programs, details, trace
 
     all_rids = [v["rid"] for n in spec["nodes"] for v in n.get("views", [])]
     infos.update(await _batch_texture_infos(query, [r for r in all_rids if r not in infos]))
+    selected = None
+    if selection:
+        info = infos[selection["rid"]]
+        list(samples(selection, info["width"], info["height"]))
+        if info.get("ms_samples", 1) > 1:
+            raise ValueError("Selection needs a resolved texture")
+        selected = {k: v for k, v in selection.items() if k != "question"}
 
-    # Identify textures that are guaranteed read-only across the report (BC/4x4 static inputs).
+    # A tiny or compressed input can still be replaced between the selected draws.
     written_rids = set()
     for n in spec["nodes"]:
         written_rids.update(n.get("writes", ()))
@@ -882,14 +1026,6 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 written_rids.add(v["rid"])
     if selection:
         written_rids.add(selection["rid"])
-
-    static_key = {}
-    for n in spec["nodes"]:
-        eid = n["eid"]
-        for v in n.get("views", ()):
-            rid = v["rid"]
-            if v.get("role") == "input" and _static_readonly(rid, infos[rid], written_rids):
-                static_key.setdefault(rid, f"{eid}/{rid}")
 
     # Compute target resolution per canonical key, reusing provably unchanged MRT/depth snapshots.
     sizes = {}
@@ -924,11 +1060,6 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 snaps = snapshots.setdefault(rid, [])
                 if prev_ev not in snaps:
                     snaps.append(prev_ev)
-            if v.get("role") == "input" and rid in static_key:
-                key = static_key[rid]
-                v["key"] = key
-                _register(key, int(key.split("/", 1)[0]), rid, size)
-                continue
             can_reuse = (
                 "before" not in v
                 and not v.get("isolate")
@@ -994,7 +1125,11 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     # Sort by EID ascending so RenderDoc replays forward instead of jumping backward.
     aliases = {}
     if all_deltas and media_mode == "none":
-        aliases = await same_inputs(query, spec, sizes, written_rids, cache)
+        def warm(event, rid):
+            key = picture_key(event, rid, infos[rid], sizes[f"{event}/{rid}"], image_format)
+            return warm_preview(cache, key, event, rid, infos[rid])
+
+        aliases = await same_inputs(query, spec, sizes, written_rids, cache, warm=warm)
         # A complete native comparison with no changed bits proves two identical
         # previews even for formats that cannot be converted directly from DDS.
         if not selection:
@@ -1011,6 +1146,24 @@ async def _build(query, spec, output, selection, index, programs, details, trace
         if pending:
             with cache.remaining_budget(spec["sourceCompletion"]["query_budget"]):
                 constant_samples.update(await collect_constants(query, pending, programs))
+    if spec["mode"] in ("region", "frame"):
+        for node in spec["nodes"]:
+            row = row_evidence[node["eid"]]
+            if row["type"] not in WORK or not row.get("bound"):
+                continue
+            result = constant_samples.get(str(node["eid"]))
+            node["registers"] = _registers(node, row, programs, constant_samples, checked_constants)
+            node.pop("constants", None)
+            if result is not None:
+                node["constantGaps"] = result["gaps"]
+            if not study and row["type"] == "Draw":
+                node["textureSlots"] = texture_slots(row)
+    if study or series is not None:
+        summaries = series_notes(rows_sorted, row_evidence, spec["nodes"])
+        if study:
+            study.writing(spec["nodes"], row_evidence, programs, summaries)
+        else:
+            series.update(summaries)
     planned.sort(key=lambda item: item[0])
 
     images = {}
@@ -1043,6 +1196,19 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 requested[key] = ckey
                 continue
             cached_pic = cache.get("report_png", ckey) if cache else None
+            origin = None
+            if (cache and cached_pic is None and media_mode != "full"
+                    and not (selection and selection["rid"] == rid)):
+                # A subset can omit the event that supplied a proven display match.
+                # Never substitute it for a native plane, pixel history or binding.
+                origin = cache.get("preview_origin", surface_key(event, rid, info))
+                if origin:
+                    source = f"{origin}/{rid}"
+                    src = images.get(source) if sizes.get(source) == sizes[key] else None
+                    if src is None:
+                        src = cache.get("report_png", picture_key(origin, rid, info, thumb, image_format))
+                    if src is not None:
+                        cached_pic = dict(src, eid=event, sourceEid=origin)
             shared_png = None
             path = dds.get((event, rid))
             if cached_pic is None and _source_ext(info) == "png":
@@ -1060,7 +1226,7 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                     ensure_media()
                     shared_png = shared_path
             if cached_pic is None and path is None:
-                path = cached_surface(cache, event, rid, info, scratch, idx)
+                path = cached_surface(cache, event, rid, info, scratch, idx, origin=origin)
                 if path is None:
                     path = shared_png or _source_path(media, idx, event, info)
                     if media_mode == "none":
@@ -1108,9 +1274,12 @@ async def _build(query, spec, output, selection, index, programs, details, trace
         while origin in aliases:
             origin = aliases[origin]
         src = images[origin]
-        images[key] = dict(src, eid=int(key.split("/", 1)[0]), sourceEid=src["eid"])
+        eid, rid = key.split("/", 1)
+        source_eid = src.get("sourceEid", src["eid"])
+        images[key] = dict(src, eid=int(eid), sourceEid=source_eid)
+        if cache:
+            cache.put("preview_origin", surface_key(int(eid), rid, infos[rid]), source_eid)
 
-    selected = None
     for node in spec["nodes"]:
         eid = node["eid"]
         if eid in mesh_by_eid:
@@ -1119,41 +1288,18 @@ async def _build(query, spec, output, selection, index, programs, details, trace
             node.pop("mesh", None)
         await compare_views(node)
         for view in node.get("views", []):
-            rid = view["rid"]
-            pic = images[view["key"]]
             if view.get("isolate"):
                 pair = (view["previous"], view["key"])
                 if changes[pair] is None:
                     view["comparisonNote"] = "此格式或子资源无法逐通道隔离，仅提供前后对比。"
                 else:
                     view["change"] = changes[pair]
-            if (selection and selection["eid"] == eid and selection["rid"] == rid
-                    and selection["flipY"] == view.get("flipY", False)):
-                list(samples(selection, pic["width"], pic["height"]))
-                if pic["ms"] > 1:
-                    raise ValueError("Selection needs a resolved texture")
-                selected = {k: v for k, v in selection.items() if k != "question"}
         excerpts = [await excerpt(query, eid, c, programs) for c in node.get("code", [])]
         node["code"] = [c for c in excerpts if c is not None]
-    if selection and not selected:
-        raise ValueError("Include the marked view with matching EID, RID and flipY in the report")
     if spec["mode"] in ("region", "frame"):
         assess(spec, row_evidence, traces, programs)
-        for node in spec["nodes"]:
-            unbound = set(node.get("materials", {})) - set(node.get("io", {}).get("inputs", {}))
-            if unbound:
-                raise ValueError(f"E{node['eid']}: materials must refer to this event's inputs: {sorted(unbound)}")
-            if "io" not in node:
-                continue
-            row = row_evidence[node["eid"]]
-            result = constant_samples.get(str(node["eid"]))
-            node["registers"] = merge_constants(row, programs, result, node.pop("constants", []))
-            if result is not None:
-                node["constantGaps"] = result["gaps"]
-            if not study and row["type"] == "Draw":
-                node["textureSlots"] = texture_slots(row)
-        if not study:
-            attach_programs(spec, programs)
+        if operations:
+            confirm_operations(operations, spec, row_evidence, programs)
     spec.update(images=images, selection=selected, masks=list(masks))
     if phase:
         phase("media")
@@ -1292,14 +1438,56 @@ def binding_status(rows):
                 truncated_eids=[r["eid"] for r in rows if r.get("bound", {}).get("truncated")])
 
 
+def combine_studies(studies, generation):
+    """Join independent selections in memory. Each reading worklist stays with its original files."""
+    first = studies[0][1]
+    if len(studies) == 1:
+        return first
+    joined = dict(schema="rdc-study/1", index=first["index"], flipOutputs=first["flipOutputs"],
+                  actions=[], comparisons={}, constantSamples={}, pixels={}, readingPlan={"required": []})
+    seen, epochs = set(), set()
+    for path, data in studies:
+        if (data.get("schema") != joined["schema"] or data["index"] != joined["index"]
+                or data["flipOutputs"] != joined["flipOutputs"] or data.get("replayGeneration") != generation):
+            raise ValueError(f"{path.name}: studies need the same action index, orientation and replay generation")
+        ids = {r["eid"] for r in data["actions"]}
+        if len(ids) != len(data["actions"]) or ids & seen:
+            raise ValueError(f"{path.name}: overlapping study events {sorted(ids & seen)}; supply only new EIDs")
+        seen.update(ids)
+        joined["actions"].extend(data["actions"])
+        if any(s["eid"] not in ids for s in data["shaders"]):
+            raise ValueError(f"{path.name}: shader outside study selection")
+        for field in ("comparisons", "constantSamples"):
+            records = data.get(field, {})
+            if not isinstance(records, dict) or records.keys() - {str(e) for e in ids}:
+                raise ValueError(f"{path.name}: invalid study {field}")
+            joined[field].update(records)
+        joined["readingPlan"]["required"].extend(data.get("readingPlan", {}).get("required", ()))
+        for name, trace in data["pixels"].items():
+            if trace.get("replay_epoch"):
+                epochs.add(trace["replay_epoch"])
+                if len(epochs) > 1:
+                    raise ValueError("Pixel histories from different replay epochs cannot be combined")
+            # The same RT can have different end events. Keep both timelines and proof names.
+            if name in joined["pixels"] and name == f"像素 {trace['selection']['rid']}":
+                name = f"{name} · E{trace['selection']['eid']}"
+            if name in joined["pixels"]:
+                raise ValueError(f"Duplicate pixel trace name: {name}")
+            joined["pixels"][name] = trace
+    joined["actions"].sort(key=lambda r: r["eid"])
+    return joined
+
+
 async def prepare_study(args, path, out, stamp, phase):
     targets = matching(args.points, stamp)["traces"] if args.points else None
     if args.points and (not isinstance(targets, dict) or not targets):
         raise ValueError("--points needs a nonempty traces map")
-    study = Study(out, stamp, targets, phase, flip_y=args.flip_y)
+    probe_eids = set() if getattr(args, "changes_only", False) else None
     async with connect(path, args.window_id, cache=args.cache) as query:
         if args.index:
             index = matching(args.index, stamp)
+            if index.get("schema") == "rdc-study/1":
+                index = index["index"]
             if not index.get("event_scope"):
                 raise ValueError("Study needs a scan index, not individual events")
         else:
@@ -1308,6 +1496,12 @@ async def prepare_study(args, path, out, stamp, phase):
         index = dict(event_scope=index["event_scope"], actions=[
             {k: v for k, v in row.items() if k in ("eid", "name", "type", "marker")} for row in index["actions"]])
         rows = study_rows(index, args.eids)
+        if getattr(args, "probe_eids", None):
+            probe_eids = {r["eid"] for r in study_rows(index, args.probe_eids)}
+            extra = probe_eids.difference(r["eid"] for r in rows)
+            if extra:
+                raise ValueError(f"--probe-eids must be in --eids: {sorted(extra)}")
+        study = Study(out, stamp, targets, phase, flip_y=args.flip_y, probe_eids=probe_eids)
         await inspect_bindings(query, rows, all_stages=True)
         for row in rows:
             b = row.get("bound")
@@ -1322,6 +1516,7 @@ async def prepare_study(args, path, out, stamp, phase):
         write_text(out.with_suffix(".draft.json"), json.dumps(draft, ensure_ascii=False, indent=2))
         phase("bindings")
     data = dict(schema="rdc-study/1", capture=stamp, actions=rows, index=index, flipOutputs=args.flip_y,
+                replayGeneration=args.cache.generation,
                 comparisons=study.views, pixels=study.receipts, descriptors=study.descriptors, shaders=[])
     batch = nullcontext()
     if (args.ruri or args.targets or os.environ.get("RURI_SHADER_DECOMPILER") or getattr(args, "metadata", None)
@@ -1332,11 +1527,13 @@ async def prepare_study(args, path, out, stamp, phase):
             raise ValueError(f"Unbound study targets: {sorted(set(args.targets) - set(available))}")
         args.targets = args.targets or available
         if args.targets:
-            batch = shader_batch(args, path, out.with_suffix(".media"))
+            batch = shader_batch(args, path, out.with_suffix(".media"),
+                                 bound={r["eid"]: r["bound"]["shaders"] for r in rows})
     async with batch as raw:
         programs = {}
         if raw:
             programs = programs_from(out, raw)
+            share_programs(programs, rows)
             write_text(out.with_suffix(".hlsl.txt"), shader_digest(programs))
         phase("shaders")
         spec = dict(capture=stamp, mode="region", flipOutputs=args.flip_y, nodes=[dict(eid=r["eid"]) for r in rows])
@@ -1376,7 +1573,8 @@ async def run(args):
         raise ValueError("inspect --flip-y requires an HTML output")
     if args.command == "study":
         positive(args.max_queries)
-        suffixes = (".bindings.txt", ".draft.json", ".hlsl.txt", ".deltas.txt", ".regions.png", ".pixels.txt", ".sheet.png")
+        suffixes = (".bindings.txt", ".draft.json", ".hlsl.txt", ".deltas.txt", ".regions.png",
+                    ".pixels.txt", ".writing.txt", ".sheet.png")
         if any(out.with_suffix(s).exists() for s in suffixes):
             raise FileExistsError("Study evidence already exists; choose a fresh output name")
     if getattr(args, "study", None) and out.with_suffix(".recipe.json").exists():
@@ -1437,9 +1635,11 @@ async def generate(args, path, out, stamp, report, quick, started):
         nonlocal last
         if args.command == "study":
             suffix = {"bindings": ".bindings.txt", "shaders": ".hlsl.txt",
-                      "differences": ".deltas.txt", "pixels": ".pixels.txt"}.get(name)
+                      "differences": ".deltas.txt", "pixels": ".pixels.txt", "writing": ".writing.txt"}.get(name)
             if suffix and (name != "shaders" or args.targets):
                 args.cache.recovery.produced.append(out.with_suffix(suffix))
+                if getattr(args, "progress", False):
+                    print(f"已就绪：{out.with_suffix(suffix)}", file=sys.stderr, flush=True)
             if name == "bindings":
                 args.cache.recovery.produced.append(out.with_suffix(".draft.json"))
             if name == "differences" and out.with_suffix(".regions.png").is_file():
@@ -1455,9 +1655,14 @@ async def generate(args, path, out, stamp, report, quick, started):
     traces = {}
     source_options = None
     prepared = getattr(args, "study", None)
+    if isinstance(prepared, Path):
+        prepared = [prepared]
     constant_samples = {}
+    checked_constants = {}
     if args.command == "report":
         spec = matching(args.recipe, stamp)
+        if "includeStudy" in spec and not prepared:
+            raise ValueError("includeStudy requires --study")
         if getattr(args, "reading_dir", None) and not (prepared or args.shaders):
             raise ValueError("--reading-dir needs an explicit --study or --shaders receipt")
         spec.pop("sourceCompletion", None)
@@ -1466,10 +1671,15 @@ async def generate(args, path, out, stamp, report, quick, started):
         if prepared:
             if args.index or args.shaders or getattr(args, "auto_sources", False):
                 raise ValueError("--study supplies the index, shader receipt and --auto-io scope")
-            bundle = matching(prepared, stamp)
+            if len(prepared) > 1 and args.reading_dir:
+                raise ValueError("Multiple --study inputs use their own reading directories")
+            studies = [(file, matching(file, stamp)) for file in prepared]
+            bundle = combine_studies(studies, args.cache.generation)
             index = bundle["index"]
-            programs = programs_from(prepared, bundle)
-            apply_study(spec, bundle, programs)
+            for file, data in studies:
+                programs.update(programs_from(file, data))
+            share_programs(programs, bundle["actions"])
+            added = apply_study(spec, bundle, programs)
             constant_samples = bundle.get("constantSamples", {})
             for row in bundle["actions"]:
                 if args.cache.skipped_binding(row):
@@ -1501,7 +1711,7 @@ async def generate(args, path, out, stamp, report, quick, started):
                               for k, v in limits.items()}
             source_options["auto_io"] = auto_io
             if prepared:
-                files, skipped = [prepared.name], []
+                files, skipped = [file.name for file in prepared], []
             elif (args.cache.recovery.attempt or {}).get("action") == "restart":
                 files, skipped = [], []
             else:
@@ -1514,8 +1724,6 @@ async def generate(args, path, out, stamp, report, quick, started):
         if args.shaders:
             bundle = matching(args.shaders, stamp)
             programs = programs_from(args.shaders, bundle)
-        if prepared or args.shaders:
-            load_readings(args, prepared or args.shaders, bundle, programs)
         if args.read_constants and (source_options is None or not programs):
             raise ValueError("--read-constants needs --study with shaders, or --auto-io / --auto-sources with shader receipts")
     if args.command == "mark":
@@ -1523,9 +1731,23 @@ async def generate(args, path, out, stamp, report, quick, started):
                     nodes=[dict(eid=positive(args.eid), title="观察位置", note="在图上标出位置，复制定位或导出标记。",
                                 views=[dict(rid=args.rid, label="观察纹理", flipY=args.flip_y)])])
     if report:
-        validate(spec, programs)
-        if prepared:
-            expanded = json.dumps(spec, ensure_ascii=False, allow_nan=False, indent=2)
+        auto_facts = bool(prepared) and spec["mode"] == "region"
+        series = {} if auto_facts else None
+        operations = fill_operations(spec, bundle, programs) if auto_facts else None
+        validate(spec, programs, auto_facts=auto_facts)
+        if args.command == "report":
+            # Check the same JSON constraints as the HTML writer, including non-finite numbers.
+            try:
+                expanded = json.dumps(spec, ensure_ascii=False, allow_nan=False, indent=2 if prepared else None)
+            except ValueError as exc:
+                raise ValueError(f"{args.recipe.name}: {exc}") from exc
+            checked_constants = preflight(spec, programs, details, traces, constant_samples, selection,
+                                          auto=source_options is not None)
+            if prepared:
+                for file, data in studies:
+                    load_readings(args, file, data, programs)
+            elif args.shaders:
+                load_readings(args, args.shaders, bundle, programs)
         original_count = sum(len(n.get("code", [])) for n in spec["nodes"])
     if args.command == "scan" and positive(args.start) > positive(args.end):
         raise ValueError("Invalid EID range")
@@ -1564,8 +1786,9 @@ async def generate(args, path, out, stamp, report, quick, started):
                 content = await build(query, spec, out, selection, index, programs, details, traces,
                                       cache=args.cache, stream=True, image_format=img_fmt, include_mesh=inc_mesh,
                                       media_mode=media_mode, cache_dir=cache_dir, source_options=source_options,
-                                      constant_samples=constant_samples, read_constants=getattr(args, "read_constants", False),
-                                      phase=phase, all_deltas=bool(prepared))
+                                      constant_samples=constant_samples, checked_constants=checked_constants,
+                                      read_constants=getattr(args, "read_constants", False),
+                                      phase=phase, all_deltas=bool(prepared), series=series, operations=operations)
                 excerpts = Counter(c["kind"] for n in spec["nodes"] for c in n["code"])
                 reused_unwritten = sum(bool(v.get("reusedFrom")) for n in spec["nodes"] for v in n.get("views", ()))
                 status = {"stages": len(spec["nodes"]), "images": len(spec["images"]),
@@ -1583,6 +1806,14 @@ async def generate(args, path, out, stamp, report, quick, started):
                     if gaps:
                         status["source_gaps"] = gaps
                 if args.command == "report":
+                    if auto_facts:
+                        # Fill the clean recipe and the page before streaming. Never copy inferred links or media.
+                        recipe = json.loads(expanded)
+                        status["study_scope"] = study_scope(bundle, spec)
+                        status["auto_facts"] = fill_study_facts(recipe, spec, series=series, added=added)
+                        if operations:
+                            status["auto_facts"]["operation"] = len(operations)
+                        expanded = json.dumps(recipe, ensure_ascii=False, allow_nan=False, indent=2)
                     status["quality"] = spec["quality"]
                     status.update(constant_status(spec))
                     pool = spec["shaderPrograms"]
@@ -1693,7 +1924,9 @@ def cli():
     shared.add_argument("-o", "--output", type=Path, required=True)
     shared.add_argument("--window-id")
     options = shared.add_mutually_exclusive_group()
-    options.add_argument("--cache-dir", type=Path, help="Task cache directory (default: output directory)")
+    options.add_argument("--cache-dir", type=Path,
+                         help="Reuse this directory for replay and shader readings across commands "
+                              "(defaults: output directory for replay, workspace analysis/ for readings)")
     options.add_argument("--no-cache", action="store_true", help="Disable replay and shader reading caches")
     catalog = modes.add_parser("scan", parents=[shared], help="Quick overview (.html + .json) or JSON only")
     catalog.add_argument("--start", type=int, default=1)
@@ -1718,13 +1951,18 @@ def cli():
     program.add_argument("--targets", nargs="+", required=True, metavar="EID:STAGE")
     program.add_argument("--ruri", type=Path, help="Installed Ruri executable or DLL (or RURI_SHADER_DECOMPILER)")
     study = modes.add_parser("study", parents=[shared], help="Prepare evidence and warm full report media for selected actions")
-    study.add_argument("--index", type=Path, help="Matching scan or scan --locate index")
+    study.add_argument("--index", type=Path, help="Use the action index of a matching scan or previous study")
     study.add_argument("--eids", nargs="+", required=True, help="EIDs or inclusive Draw/Dispatch ranges, e.g. 40 80-95")
     study.add_argument("--ruri", type=Path, help="Reconstruct bound shaders with Ruri (or RURI_SHADER_DECOMPILER)")
     study.add_argument("--targets", nargs="+", help="Limit reconstruction to selected EID:stage pairs")
-    study.add_argument("--points", type=Path, help="Explicit trace plan instead of mask-guided probes")
+    probes = study.add_mutually_exclusive_group()
+    probes.add_argument("--points", type=Path, help="Explicit trace plan instead of mask-guided probes")
+    probes.add_argument("--probe-eids", nargs="+", help="Plan histories for these selected events/ranges and their inputs only")
+    probes.add_argument("--changes-only", action="store_true",
+                        help="Keep all differences; skip mask-guided histories. Unmeasured outputs still get fallback probes")
     study.add_argument("--no-constants", action="store_true", help="Skip sampling statically referenced HLSL constants")
     study.add_argument("--flip-y", action="store_true")
+    study.add_argument("--progress", action="store_true", help="Announce evidence files on stderr as soon as they are readable")
     study.add_argument("--max-queries", type=int, default=256, help="Budget for uncached local evidence reads")
     for cmd in (program, study):
         cmd.add_argument("--metadata", type=Path, help="Bytecode + Unity symbol pairs or shader-symbols.json")
@@ -1745,7 +1983,8 @@ def cli():
     for cmd in (program, study, report):
         cmd.add_argument("--shader-cache-dir", type=Path, help="Override --cache-dir for shader readings only")
     report.add_argument("recipe", type=Path)
-    report.add_argument("--study", type=Path, help="Use a completed study; implies --auto-io and expands reading parts")
+    report.add_argument("--study", type=Path, action="append",
+                        help="Use a completed study; repeat for disjoint selections. Implies --auto-io and region facts")
     report.add_argument("--reading-dir", type=Path, help="Use separately prepared readings for --study or --shaders")
     report.add_argument("--read-constants", action="store_true",
                         help="Read missing events' referenced HLSL constants within the auto-IO query budget")

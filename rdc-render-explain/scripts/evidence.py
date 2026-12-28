@@ -158,13 +158,9 @@ def _target_read(row, rid, use, keys, batch, writers):
     return "verified", f"RT{slots[0]} 的固定功能混合使用原值，目标因子 One"
 
 
-def verify(link, row, producer, branch, traces, is_output):
-    """Return a narrow claim. A reason string or a matching candidate alone is insufficient."""
-    proof = link.get("proof")
-    if proof is None:
-        return "open", "仅有文字或绑定，缺少取证引用", ""
-    src, eid, rid = link["from"], row["eid"], link["rid"]
-    if not isinstance(proof, dict) or proof.get("use") not in USAGE:
+def proof_point(eid, rid, proof, traces):
+    """Resolve a citation without inferring anything about the producer or consumer."""
+    if not isinstance(proof, dict) or not isinstance(proof.get("use"), str) or proof["use"] not in USAGE:
         raise ValueError(f"E{eid}: unknown relationship proof")
     name, xy, use = proof.get("trace"), proof.get("xy"), proof["use"]
     if (not isinstance(name, str) or name not in traces or not isinstance(xy, list)
@@ -179,6 +175,17 @@ def verify(link, row, producer, branch, traces, is_output):
             use in ("depth", "stencil") and channel != use or
             use in ("blend", "retained") and channel in ("depth", "stencil")):
         raise ValueError(f"E{eid}: wrong proof channel")
+    return trace, sample, channel
+
+
+def verify(link, row, producer, branch, traces, is_output):
+    """Return a narrow claim. A reason string or a matching candidate alone is insufficient."""
+    proof = link.get("proof")
+    if proof is None:
+        return "open", "仅有文字或绑定，缺少取证引用", ""
+    src, eid, rid = link["from"], row["eid"], link["rid"]
+    trace, sample, channel = proof_point(eid, rid, proof, traces)
+    name, xy, use = proof["trace"], proof["xy"], proof["use"]
     keys = [channel] if channel in ("depth", "stencil") else list(channel)
     ref = (f"{name} · ({xy[0]}, {xy[1]}) · {channel} · mip 0 / slice 0 / sample 0"
            f" · E{src} → E{eid} · {USAGE[use]}")

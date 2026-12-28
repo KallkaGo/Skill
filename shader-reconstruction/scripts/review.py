@@ -109,7 +109,11 @@ def validate(raw, named, text, review):
         raise ValueError("focus must select a section, starting at 1")
     quoted = "\n".join(checked_span(ref, raw_lines) for section in sections for ref in section["raw"])
     if re.search(r"\bprecise\b", raw if scope == "full" else quoted) and not re.search(r"\bprecise\b", code):
-        raise ValueError("All precise qualifiers were lost; review the affected computations")
+        affected = set(range(1, len(raw_lines) + 1)) if scope == "full" else {
+            i for section in sections for lo, hi in section["raw"] for i in range(lo, hi+1)}
+        rows = [str(i) for i in sorted(affected) if re.search(r"\bprecise\b", raw_lines[i-1])]
+        raise ValueError("All precise qualifiers were lost; review the affected computations at raw L"
+                         + ", L".join(rows[:8]))
     reusable = [text, *(s["title"] for s in sections), *(checks[k] for k in CHECKS)]
     if re.search(r"\b(?:E|[ERS]ID\s*[:=]?\s*)\d+\b|ResourceId::|\.rdc\b", "\n".join(reusable), re.I):
         raise ValueError("Keep event IDs, resource IDs and capture names out of reusable code and review")

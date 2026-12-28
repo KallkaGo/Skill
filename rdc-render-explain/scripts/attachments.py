@@ -63,6 +63,15 @@ def old_color_needed(bound, slot):
     return target.get("enabled") is not False
 
 
+def destination_blend(target):
+    """Prioritise an explicit colour dependency for inspection; not proof of pixel contribution."""
+    color = target.get("color") or {}
+    return (target.get("enabled") is True and target.get("logic_enabled") is not True
+            and (color.get("dst") not in (None, "Zero")
+                 or color.get("src") in ("DstCol", "InvDstCol", "DstAlpha", "InvDstAlpha")
+                 or color.get("op") in ("Minimum", "Maximum", "Min", "Max")))
+
+
 def has_stencil(bound):
     fmt = ((bound.get("depth_meta") or {}).get("fmt") or "").upper()
     # A missing/typeless format is not sufficient to rule stencil out.
@@ -110,6 +119,15 @@ def comparison_name(func):
     if type(func) is int and 0 <= func < len(FUNCTIONS):
         return FUNCTIONS[func]
     return func.split(".")[-1] if isinstance(func, str) else None
+
+
+def stencil_may_reject(bound):
+    """Only skip a comparison when it cannot reject either face."""
+    state = bound.get("stencil_state") or {}
+    if not has_stencil(bound) or state.get("enabled") is False:
+        return False
+    return any(comparison_name(face.get("function", face.get("func"))) != "AlwaysTrue"
+               for face in _faces(state))
 
 
 def _comparison(state, face):

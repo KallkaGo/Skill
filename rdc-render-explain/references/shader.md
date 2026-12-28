@@ -1,19 +1,23 @@
 # 从输出反推 Shader 算法
 
-先确定要解释的是哪个输出、哪个通道，还是某个像素为什么没写进去。对同一 EID、stage、SID，从目标赋值回查参数，直到每个影响结论的输入都有来源或明确的未知边界。把计算按读者能复算的顺序写进节点的 `code`；完整原稿与命名版只在本地用于核对。
+先确定要解释的输出、通道或未写入的像素。对同一 EID、stage、SID，从目标赋值回查影响结果的参数和分支。只问算法时可直接说明公式和本次实值；要做报告时才把计算按读者能复算的顺序写进节点的 `code`。完整原稿与命名版只在本地用于核对。
 
 **减少讲解的程序数，不截断关键计算。** 同一阶段和 SID 选一个代表事件讲算法，其他事件只补本次不同的参数和分支。仅当具体分支、UV 或中间值会改变答案，且绑定、常量和已有回执不能区分时，才对命中的点用 `debug_pixel`。用户已明确要求的程序或路径仍逐项回答。
 
 ## 重构关键程序
 
-普通效果精查默认由**当前 Codex** 整理决定画面的关键计算。先读本机 `shader-reconstruction/SKILL.md` 和它的 `references/readable.md`。两个 Skill 独立安装时用 `$CODEX_HOME/skills`（默认 `~/.codex/skills`）定位。脚本只做确定性工作，不会在后台另调模型。
+需要解释算法时，由**当前 Codex** 整理决定结果的关键计算。只问绑定或哪里有变化不必重构。若找到的只是中间材质写入，沿实际消费者找到相关计算。DXBC / DXIL 反编译与重构先读本机 `shader-reconstruction/SKILL.md` 和它的 `references/readable.md`。两个 Skill 独立安装时用 `$CODEX_HOME/skills`（默认 `~/.codex/skills`）定位。脚本只做确定性工作，不会在后台另调模型。
 
-1. 选中实际绘制后，`study` 或 `shaders` 默认准备 `key` 模式。已知关键程序时用 `--key-shaders 48:vs 48:ps` 要求它们必须有重构版，**不要**用它替代全部阶段的导出。明确要求重构所有源码才用 `--readable full`；只要原始反编译时用 `--readable off`。无关的概览、速览、非 DX 代码不走此流程。
+Ruri 优先用用户指定的 `--ruri` 或 `RURI_SHADER_DECOMPILER`。也可检查本机 `$env:LOCALAPPDATA\RenderDocMCPFusion\ruri\Ruri.ShaderDecompiler.exe` 是否存在。已有匹配的完整源码或非 DX 字节码时不用 Ruri，不把其他语言标成 HLSL。
+
+1. 用 [`shaders --targets`](report.md#逐笔提供完整着色器) 取所需 EID 和阶段，或复用启用了重构的 `study`。导出范围与阅读版范围分开：`--targets` 限定导出；默认 `key` 模式下，`--key-shaders 48:vs 48:ps` 指定必须重构的程序，不排除其他阶段。若用户要求全部源码，覆盖所有指定阶段并用 `--readable full`。只要本地原稿用 `--readable off`，它不关闭反编译。
 2. 用户给元数据时先核对明文字节码与变体的对应关系，按上述工作单说明传 `--metadata <配对目录或索引>`。若此时还不知道实际变体，先取完整原稿，配对后从底稿离线 `prepare` 到新目录，成稿追加 `--reading-dir <新目录>`。没有可靠映射时仍可按原稿重构，不能猜字段。
-3. `<底稿名>.media/reading/.worklist.sqlite` 出现后，按 `shader-reconstruction/references/readable.md` 的 `next → check` 循环领取，不等摘要或整批清单。优先用 `parts.json` 组合已核对函数和新的差异段，无法确认的计算保留原式。查看实时 `status`，先完成必选项，再按实际输出和消费者补选。旧工作单仍可直接写两份文件。即使全部命中，也要逐笔核实本轮绑定、常量和画面；节点的 `code` 只讲本次证据。
-4. 用显式的 `report --study` 或 `report --shaders` 自动复核并嵌入结果。检查 `reading_plan.warnings`、`readable_programs`、`named_programs` 和 `missing_shader_sources`。原稿完整不等于重构完成。命中的静态程序不证明本次分支执行或资源访问。
+3. `<底稿名>.media/reading/.worklist.sqlite` 出现后，按 `shader-reconstruction/references/readable.md` 查看实时 `status`，先做必选项，再按实际输出和消费者补选。优先发布已经就绪的关键程序，不改变回放顺序。未命中重构库的必选任务先看 `<任务>/focus.txt` 的并行分量与同式候选，完整候选见 `assist.json`。按原行核实分量顺序、精度与依赖，不能把候选直接当成重构版或引文。从原行回查输入、位转换、`precise`、控制条件和各路写出；缺中间量用 `readable.py slice --work <工作单目录> --job E48-ps --lines 73 96` 续查。切片不穷尽函数、跨行语句和动态分支，片外代码和未识别写法回原稿。单人解读独立程序时，按就绪的任务 ID 在各自目录写 `parts.json`，一次运行 `readable.py check --work <工作单目录> --worker A --jobs E48-vs E48-ps`，只重查 `failed` 中的项。要复用近似变体或多人协作时仍用 `next → check --job`，先领取再写。无法确认的计算保留原式。即使全部命中，也要逐笔核实本轮绑定、常量和画面；节点的 `code` 只讲本次证据。
+4. 需要报告时用 `report --study` 或 `report --shaders` 自动复核并嵌入结果。检查 `reading_plan.warnings`、`readable_programs`、`named_programs` 和 `missing_shader_sources`。原稿完整不等于重构完成。命中的静态程序不证明本次分支执行或资源访问。
 
-重构库默认在工作区的 `analysis`。如果给 RDC 传了 `--cache-dir`，重构库也会随它走。要让不同回放缓存共用一份重构库，给 `study`、`shaders` 和 `report` 指定同一个 `--shader-cache-dir`；调用 `readable.py` 时对应使用 `--cache-dir`。禁用两种持久缓存用 `--no-cache`，仍会生成本轮工作单。
+重构库默认在工作区的 `analysis`。给 RDC 传了 `--cache-dir`，重构库也会随它走；可用 `--shader-cache-dir` 单独指定。用户说“从零开始”或“禁用缓存”时按[本轮独立目录](replay.md#本轮独立目录)操作，`readable.py` 的 `--cache-dir` 始终指向本轮重构库。明确传 `--no-cache` 时跳过持久库读写，仍会生成本轮工作单。
+
+先在 `locate.txt`、`.bindings.txt` 看阶段、SID 和 Shader 资源名（完整名见 `bound.shader_names`）。名字只供定位，不必为已有名字重查管线。`study` 沿用刚核对的绑定；不同 SID 仍各自导出，核对阶段和完整字节一致才共用一次原稿反编译，符号布局另查。补查纹理读法时，已有原稿优先；缺源码的阶段与 SID 去重后合批查询。调试源码只能辅助定位读取，不能替代重构稿或其引文。
 
 报告的 **HLSL** 只显示已核对的重构版，标明「关键计算」或「完整重构」。从阶段和计算段定位，复制与保存只导出当前重构稿。未重构时不回退到其他版本。`named_programs` 统计本地命名结果；实际展示范围看 `readable_programs`。
 
@@ -23,7 +27,7 @@
 
 `study` 默认在 Ruri 原稿中找静态下标和分量，用本次事件的反射核对阶段、SID、槽位、绑定范围和块大小，按缓冲区合并区间读取，只保留被引用的分量。自动值按声明显示为 float，悬停查看原始位。读取到数值不证明分支被执行。动态下标、布局不明确、缺少反射或预算不足时，查 `constant_gaps`，保留原式。
 
-要标注用途、改用整数解释或补充缺失的取样时，复用本次的原始字节和绑定记录。缺值且已获准回放时，按同一 EID、stage、slot 的 `inspect_cbuffer_values` 找到 bound；确认 SID、资源、绑定范围和数组布局后，用 `get_buffer_contents` 读取对应 16 字节。把以下字段组成一条记录，追加到该节点的 `constants` 数组。手动解释只覆盖所选分量，但整行 16 字节都参与核对。绑定或重叠分量的原始位冲突时，报告会停止生成：
+先查 `study.json` 的 `constantSamples` 和回执 `constant_gaps`。**HLSL 声明与反射块字节数不一致**时，补读字节也不能按该数组解释，保留符号，不填手动值。其余情况先复用本轮原始字节和绑定记录。缺值且已获准回放时，按同一 EID、stage、slot 的 `inspect_cbuffer_values` 找到 bound；确认 SID、资源、绑定范围和数组布局后，用 `get_buffer_contents` 读取对应 16 字节。把以下字段组成一条记录，追加到该节点的 `constants` 数组。手动解释只覆盖所选分量，但整行 16 字节都参与核对。绑定或重叠分量的原始位冲突时，报告会停止生成：
 
 - `eid`、`stage`、`sid`、`slot`：实际事件号、小写着色阶段、完整 Shader 资源 ID、b 寄存器号。保留原 `bound`（含 rid、descriptorType、arrayElement、byteOffset、byteSize、blockByteSize、bufferSize）。
 - `offset` 是缓冲区内的绝对字节偏移，即 `bound.byteOffset + 16 × 行索引`；`hex` 是该行完整的 32 个十六进制字符。用 `component` 指定 x/y/z/w 中一个分量，`format` 指定 float、uint 或 int 的位解释。按最终用法选择，尤其区分整型模式开关和 asuint/asfloat 往返。
@@ -124,4 +128,4 @@ refs = [quote(ps, 1, 1, "register(t0"), quote(ps, 23, 27, "_8.Load(")]
 - `refs` 每项为 **[原稿起行，止行，区间完整文本]**，行号均从 1 开始、含两端。逐行核对本地重建稿，忽略行首尾空白，不用省略号代替中间行。不相邻的声明、条件、赋值分开引。脚本从引文生成 `ranges`，不用另填。页面中的行号只定位本段解读。引文匹配不验证语义改写、分支执行或回放等价。
 - 原稿文件应是相对 `--shaders` 回执目录的 UTF-8 .hlsl。旧配方只有 `ranges` 时只能核对行范围；没有原稿时无法复核。新讲解缺原稿、引文有误或行数冲突时应先修复证据。
 
-同任务缓存按捕获、实际绑定的 SID、stage 和重建工具文件版本复用默认参数生成的 HLSL。同一程序跨 EID 可复用，资源、常量、分支与混合必须按事件核实。命中时在新输出目录写出原稿和对应回执，不重复导出字节码或运行 Ruri。更换工具依赖或需要新的原始字节码时禁用缓存。
+同任务缓存按捕获、实际绑定的 SID、stage 和重建工具文件版本复用默认参数生成的 HLSL。同一程序跨 EID 可复用，资源、常量、分支与混合必须按事件核实。命中时在新输出目录写出原稿和对应回执，不重复导出字节码或运行 Ruri。更换工具依赖或需要新的原始字节码时另开一轮。

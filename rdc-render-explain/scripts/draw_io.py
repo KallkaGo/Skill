@@ -3,7 +3,8 @@ import re
 import struct
 from collections import Counter, defaultdict
 
-from attachments import TEST, color_target, comparison_name, old_color_needed, stencil_label, stencil_may_write
+from attachments import (TEST, color_target, comparison_name, old_color_needed, ps_written_slots,
+                         stencil_label, stencil_may_write)
 from contributions import binding_gaps, known_outputs
 from evidence import USAGE
 from overview import WORK, empty_work, mrt_unwritten_reason
@@ -98,6 +99,65 @@ def shader_inputs(row, programs):
     return result
 
 
+def ordinary_operation(row, programs):
+    """Summarize static reads and fixed state. Only the author can designate an ordinary draw."""
+    b = row.get("bound") or {}
+    if (row.get("type") != "Draw" or not b.get("shaders") or binding_gaps(b) or b.get("uav") != []
+            or any(t["usage"] != "srv" for p in b["stage_textures"].values() for t in p["textures"])):
+        return
+    ps = programs.get((row["eid"], "ps")) or {}
+    if not ps.get("_source") or not ps.get("sid") or ps["sid"] != b["shaders"].get("ps"):
+        return
+    text = _plain_shader(ps["_source"])
+    # Decline control flow, indirection and nontrivial math. No claims about dataflow,
+    # screen coverage or the purpose of a pass follow from a static texture instruction.
+    if (not text or re.search(r"\b(?:if|else|switch|for|while|discard|clip|Interlocked\w*)\b|[?#/%+&|^-]", text)
+            or re.search(r"\[(?!\s*\d+u?\s*\])", text)):
+        return
+    reads = [(rid, s) for rid, slots in shader_inputs(row, programs).items() for s in slots]
+    if (not reads or any(s.get("stage") != "ps" or s.get("method") not in ("Sample", "SampleLevel", "Load")
+                         or s.get("sid") != ps["sid"] for _, s in reads)
+            or Counter(_READ.findall(text)) != Counter((s["symbol"], s["method"]) for _, s in reads)):
+        return
+    methods = {s["method"] for _, s in reads}
+    # Accept entry/helper definitions and type conversions, not unknown math intrinsics.
+    functions = set(re.findall(r"\b(\w+)\s*\([^;{}]*\)\s*(?::\s*\w+\s*)?\{", text))
+    calls = set(re.findall(r"\b(\w+)\s*\(", text)) - methods - functions
+    if any(not re.fullmatch(r"register|packoffset|as(?:float|uint|int)|(?:float|half|uint|int)[1-4]?", f) for f in calls):
+        return
+    slots = ps_written_slots(b)
+    if slots is None or len(slots) > 1 or {str(i) for i in slots} != set(b.get("rt_slots") or {}):
+        return
+    outputs, effects = [], []
+    depth = b.get("depth")
+    signature = {s.lower() for s in b["ps_outputs"]}
+    if len(signature) != len(slots) + bool(depth):
+        return
+    if depth:
+        state = b.get("depth_state") or {}
+        if (not signature.intersection({"sv_depth", "gl_fragdepth"}) or not state.get("enabled")
+                or not state.get("write") or state.get("func") != "AlwaysTrue"
+                or (b.get("stencil_state") or {}).get("enabled") is not False):
+            return
+        outputs.append(depth)
+        effects.append("深度比较设为始终通过，允许写入深度")
+    for slot in slots:
+        target = color_target(b, slot)
+        if (target.get("enabled") is not False or target.get("logic_enabled") is not False
+                or target.get("write_mask") != 15 or (b.get("blend") or {}).get("alpha_to_coverage") is not False):
+            return
+        outputs.append(b["rt_slots"][str(slot)])
+        effects.append("颜色输出不与目标原色混合")
+    if not outputs or set(b.get("rt") or []) != set((b.get("rt_slots") or {}).values()):
+        return
+    inputs = [(rid, s["binding"], s["symbol"], s["sid"]) for rid, s in reads]
+    ops = ["按坐标读取纹素" if m == "Load" else "按指定层级采样" if m == "SampleLevel" else "纹理采样"
+           for m in sorted(methods)]
+    if "*" in text:
+        ops.append("乘法运算")
+    return "像素着色器中有" + "、".join(ops) + "；" + "，".join(effects) + "。", inputs, outputs
+
+
 # Only the flat float4 layout emitted by Ruri has a direct index -> byte offset
 # here. Packed members, descriptor arrays and other spaces need reflection.
 _BLOCK = re.compile(r"\bcbuffer\s+\w+\s*:\s*register\s*\(\s*b(\d+)\s*(?:,\s*space0\s*)?\)\s*"
@@ -179,25 +239,31 @@ def constant_registers(eid, blocks, uses, samples):
     result, seen, physical = [], {}, {}
     if not isinstance(samples, list):
         raise ValueError(f"E{eid}: expected a list of constant samples")
-    for sample in samples:
+    for i, sample in enumerate(samples):
         if (not isinstance(sample, dict) or not isinstance(sample.get("bound"), dict)
                 or type(sample.get("slot")) is not int or not isinstance(sample.get("stage"), str)
                 or not isinstance(sample.get("inference", ""), str)):
-            raise ValueError(f"E{eid}: malformed constant sample")
+            raise ValueError(f"E{eid}: malformed constant sample at constants[{i}]")
         stage, slot = sample["stage"], sample["slot"]
         block = blocks.get((stage, slot))
-        b, offset, raw = sample["bound"], sample["offset"], sample["hex"]
-        lane, fmt = sample["component"], sample.get("format", "float")
-        error = f"E{eid}:{stage} b{slot}: invalid constant sample"
-        if (not block or sample["eid"] != eid or sample["sid"] != block["sid"]
-                or constant_extent(block, b) < 16
-                or lane not in ("x", "y", "z", "w") or fmt not in ("float", "uint", "int")
-                or not re.fullmatch(r"[0-9a-fA-F]{32}", raw)
+        b, offset, raw = sample["bound"], sample.get("offset"), sample.get("hex")
+        lane, fmt = sample.get("component"), sample.get("format", "float")
+        error = f"E{eid}:{stage} b{slot}: invalid constant sample at constants[{i}]"
+        if not block or sample.get("eid") != eid or sample.get("sid") != block["sid"]:
+            raise ValueError(error + " (check EID, SID and HLSL declaration)")
+        extent = constant_extent(block, b)
+        if extent < 16:
+            size, declared = b.get("blockByteSize"), 16 * block["count"]
+            if size != declared:
+                raise ValueError(f"{error}.bound.blockByteSize: {size!r}, HLSL declares {declared} bytes")
+            raise ValueError(error + " (invalid binding or size)")
+        if (lane not in ("x", "y", "z", "w") or fmt not in ("float", "uint", "int")
+                or not isinstance(raw, str) or not re.fullmatch(r"[0-9a-fA-F]{32}", raw)
                 or type(offset) is not int):
             raise ValueError(error)
         relative = offset - b["byteOffset"]
         index = relative // 16
-        if relative < 0 or relative % 16 or relative+16 > constant_extent(block, b):
+        if relative < 0 or relative % 16 or relative+16 > extent:
             raise ValueError(error + " (offset or size)")
         register = (b["rid"], b["byteOffset"])
         if seen.setdefault((stage, slot), register) != register:
@@ -282,6 +348,12 @@ def _entry(state, label, reason, **extra):
     return dict(state=state, label=label, reason=reason, **extra)
 
 
+def channel_counts(planes, *, depth):
+    # The aggregate RGB mask on a DSV is not a colour measurement.
+    channels = (("R", "深度"), ("G", "模板")) if depth else (("RGB", "RGB"), ("A", "A"))
+    return {label: planes[key][1] for key, label in channels if key in planes}
+
+
 def _output(row, view, witness):
     rid, slot, b = view["rid"], view.get("slot"), row["bound"]
     if empty_work(row["name"]):
@@ -308,10 +380,8 @@ def _output(row, view, witness):
         if state.get("write") is False and not stencil_may_write(b):
             return _entry("disabled", "只读", "不写深度或模板。")
     if planes:
-        if rid == b.get("depth"):
-            counts = [f"{label} {planes[c][1]:,}" for c, label in (("R", "深度"), ("G", "模板")) if c in planes]
-        else:
-            counts = [f"{c} {planes[c][1]:,}" for c in ("RGB", "A") if c in planes]
+        values = channel_counts(planes, depth=rid == b.get("depth"))
+        counts = [f"{label} {count:,}" for label, count in values.items()]
         from_eid = view.get("deltaFrom", view.get("before"))
         reason = f"对比紧邻动作 E{from_eid} 的原始通道位：" + "，".join(counts) + " 像素变化。"
         if any(n for _, n in planes.values()):
@@ -325,10 +395,7 @@ def _output(row, view, witness):
                   row.get("_issues", {}).get(rid) or "缺少紧邻动作的差分或像素变化，无法判断本次写入。")
 
 
-def _inputs(row, node, programs, tests):
-    checks = defaultdict(list)
-    for c in node.get("checks", ()):
-        checks[c["rid"]].append(c)
+def _input_sources(row, node, programs):
     b = row["bound"]
     sources = shader_inputs(row, programs)
     for v in node.get("views", ()):
@@ -339,6 +406,26 @@ def _inputs(row, node, programs, tests):
     if b.get("depth") and ((b.get("depth_state") or {}).get("enabled") or
                            (b.get("stencil_state") or {}).get("enabled")):
         sources.setdefault(b["depth"], [])
+    return sources
+
+
+def check_materials(node, row, programs, *, pending_sources=()):
+    if not node.get("materials"):
+        return
+    # A verified source can add a read (e.g. the previous blend destination).
+    unbound = set(node["materials"]).difference(pending_sources)
+    if row and row["type"] in WORK and row.get("bound"):
+        unbound.difference_update(_input_sources(row, node, programs))
+    if unbound:
+        raise ValueError(f"E{node['eid']}: materials must refer to this event's inputs: {sorted(unbound)}")
+
+
+def _inputs(row, node, programs, tests):
+    checks = defaultdict(list)
+    for c in node.get("checks", ()):
+        checks[c["rid"]].append(c)
+    b = row["bound"]
+    sources = _input_sources(row, node, programs)
     result = {}
     for rid, items in sources.items():
         claims = checks[rid]

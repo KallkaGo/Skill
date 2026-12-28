@@ -1,4 +1,4 @@
 interface:
   display_name: "RDC 帧流程与贡献追踪"
-  short_description: "先看帧概览，按需跨资源追踪画面来源，查看单次变化、输入输出和 HLSL"
-  default_prompt: "用 $rdc-render-explain 先看这份 RDC 的概览，再按我指定的效果追踪实际贡献。"
+  short_description: "从画面、事件或资源出发，解释绘制变化、数据来源和关键算法"
+  default_prompt: "用 $rdc-render-explain 分析这份 RDC，解释我关注的画面变化是怎么产生的。"

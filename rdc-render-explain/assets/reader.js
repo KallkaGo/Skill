@@ -17,12 +17,7 @@ const reader=(()=>{
   const index=new Map(stages.map(n=>[n.eid,n]));
   const groupOf=n=>groups.get(n.chapter||n.title);
   const anchor=n=>n.ops?.find(o=>o.eid===n.eid);
-  const main=n=>{
-    const all=(n.views||[]).filter(v=>v.role!=="input");
-    const changed=v=>Object.values(v.change?.planes||{}).some(p=>p[1]>0);
-    return all.find(v=>v.slot===0&&changed(v))||all.find(changed)||
-      all.find(v=>v.slot===0&&!v.unwritten)||all.find(v=>!v.unwritten)||all[0];
-  };
+  const main=effectFocus.main;
   for(const n of stages){
     const key=n.chapter||n.title;
     if(!groups.has(key))groups.set(key,{name:key,steps:[],lead:n});

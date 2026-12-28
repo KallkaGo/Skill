@@ -1,6 +1,7 @@
 """Local editing aids, never a substitute for a reviewed shader."""
 from __future__ import annotations
 
+from collections import ChainMap
 import re
 
 from review import bindings, uncomment
@@ -114,41 +115,161 @@ def scaffold(raw: str, named: str | None, layout: dict | None) -> str:
     return "\n".join(output) + "\n"
 
 
-SCALAR = re.compile(r"((?:precise\s+)?(?:float|half|int|uint))\s+(\w+)\s*=\s*(.+);")
-COMPONENT = re.compile(r"\.[xyzw]\b")
-PRODUCT = re.compile(r"(_\d+)\s*\*\s*(_\d+|[0-9.]+(?:e[-+]?\d+)?f)")
+# Ruri emits one statement per line. Restrict suggestions to a typed, pure subset.
+FLOAT = re.compile(
+    r"(?P<qual>static |precise )?float(?P<width>[234]?) (?P<name>[A-Za-z_]\w*)"
+    r"(?:\[(?P<count>\d{1,8})u?\])?(?: : packoffset\(c\d+(?:\.[xyzw])?\)| = (?P<rhs>[^;]+))?;", re.ASCII)
+ATOM = re.compile(
+    r"(?P<number>\d+(?:\.\d+)?(?:[eE][-+]?\d+)?[fF])|"
+    r"(?P<name>[A-Za-z_]\w*)(?:\[(?P<index>\d{1,8})u?\])?(?:\.(?P<lane>[xyzw]))?|"
+    r"(?P<op>[()+*/-])", re.ASCII)
+
+
+def masked_source(source):
+    return re.sub(r"//[^\n]*|/\*.*?\*/", lambda m: re.sub(r"[^\r\n]", " ", m[0]), source, flags=re.S)
+
+
+def _formula(rhs, symbols):
+    """Validate arithmetic without evaluating or re-associating it; retain exact token spans."""
+    shape, reads, tokens = [], set(), []
+    pos = depth = 0
+    operand = True
+    while pos < len(rhs):
+        if rhs[pos].isspace():
+            pos += 1
+            continue
+        token = ATOM.match(rhs, pos)
+        if not token or rhs.startswith(("++", "--"), pos):
+            return
+        op, name = token["op"], token["name"]
+        if op:
+            if operand and op == "(":
+                depth += 1
+            elif not operand and op == ")" and depth:
+                depth -= 1
+            elif not operand and op in "+-*/":
+                operand = True
+            elif not (operand and op == "-"):
+                return
+            shape.append(op)
+        else:
+            if not operand:
+                return
+            operand = False
+            if name:
+                decl = symbols.get(name)
+                if not decl or bool(decl["count"]) != bool(token["index"]):
+                    return
+                if token["index"] and int(token["index"]) >= int(decl["count"]):
+                    return
+                lane = token["lane"]
+                if bool(lane) != bool(decl["width"]) or lane and "xyzw".index(lane) >= int(decl["width"]):
+                    return
+                reads.add(name)
+                # Scalar values may vary, but a swizzle must use exactly the same vector and index.
+                shape.append(token[0][:-1] if lane else None)
+            else:
+                shape.append(token[0])
+        tokens.append(token)
+        pos = token.end()
+    if not operand and depth == 0 and reads:
+        return shape, reads, tokens
+
+
+def _pack(group, packed):
+    first, decl, _ = group[0]
+    width = len(group)
+    rhs, pos, chunks = decl["rhs"], 0, []
+    for column in zip(*(row[2] for row in group)):
+        token = column[0]
+        values = tuple(t[0] for t in column)
+        if len(set(values)) == 1:
+            continue
+        if token["lane"]:
+            value = token[0][:-1] + "".join(t["lane"] for t in column)
+        else:
+            value = packed.get(values, f"float{width}({', '.join(values)})")
+        chunks.extend((rhs[pos:token.start()], value))
+        pos = token.end()
+    outputs = tuple(row[1]["name"] for row in group)
+    name = f"lanes_L{first}"
+    packed[outputs] = name
+    expression = "".join(chunks) + rhs[pos:]
+    return dict(start=first, outputs=list(outputs),
+                declaration=f"{decl['qual'] or ''}float{width} {name} = {expression};")
 
 
 def repetitions(raw: str) -> list[dict]:
-    """Adjacent scalar candidates only; keep exact operands and precision for review."""
-    hints, previous, group, operands, outputs, inputs = [], None, [], set(), set(), []
-    for number, line in enumerate(raw.splitlines(), 1):
-        match = SCALAR.fullmatch(line.strip()) if len(line) <= 320 else None
-        rhs = match[3] if match else ""
-        product = PRODUCT.fullmatch(rhs) if match and match[1].endswith("float") else None
-        if product:
-            pattern = match[1], "*", product[2]
-        elif COMPONENT.search(rhs) and re.search(r"[+*/-]|\b(?:mad|min|max|lerp)\(", rhs):
-            pattern = match[1], COMPONENT.sub(".?", rhs)
-        else:
-            previous = None
+    """Vector and exact repeated-expression hints, never edits. Stop at unknown statements."""
+    lines = raw.splitlines()
+    code = masked_source(raw)
+    if re.search(r"#|/\*|\\|\blanes_L\d+\b", code):
+        return []
+    symbols = ChainMap({})
+    hints, group, packed, seen = [], [], {}, {}
+    previous, active, shape = ";", False, None
+
+    def flush():
+        if len(group) > 1 and (len(group[0][2]) > 1 or group[0][2][0]["lane"]):
+            hint = _pack(group, packed)
+            hint["lines"] = [lines[n-1].strip() for n, _, _ in group]
+            hints.append(hint)
+        group.clear()
+
+    for n, line in enumerate(code.splitlines(), 1):
+        s = line.strip()
+        if not s:
             continue
-        if (previous == pattern and rhs not in operands and len(group) < 4
-                and not outputs.intersection(re.findall(r"\b\w+\b", rhs))):
-            group.append(line.strip())
-            operands.add(rhs)
-            outputs.add(match[2])
-            if len(group) == 2:
-                hints.append(dict(start=number-1, lines=group))
-            if product:
-                inputs.append(product[1])
-                n = len(inputs)
-                hints[-1]["declaration"] = f"{match[1]}{n} scaled = float{n}({', '.join(inputs)}) * {product[2]};"
-        else:
-            if len(hints) == 12:
-                break
-            group = [line.strip()]
-            operands, outputs = {rhs}, {match[2]}
-            inputs = [product[1]] if product else []
-        previous = pattern
-    return hints
+        prior, previous = previous, s
+        if s == "{":
+            if len(symbols.maps) > 64:
+                return []
+            if len(symbols.maps) == 1:
+                active = bool(re.fullmatch(r"void \w+\(\)", prior))
+            symbols = symbols.new_child()
+        elif s in ("}", "};"):
+            if len(symbols.maps) == 1:
+                return []
+            symbols = symbols.parents
+            if len(symbols.maps) == 1:
+                active = False
+        elif s == "for (;;)":
+            # Empty header: no induction variable can shadow an outer float.
+            pass
+        elif "{" in s or "}" in s or s.count(";") > 1 or re.search(r"\bfor\s*\(", s):
+            return []
+        decl = FLOAT.fullmatch(s)
+        formula = None
+        if decl and prior.endswith((";", "{", "}")):
+            name = decl["name"]
+            if (active and not decl["width"] and not decl["count"] and decl["qual"] != "static "
+                    and decl["rhs"] and len(s) <= 512 and name not in symbols):
+                formula = _formula(decl["rhs"], symbols)
+            scope = symbols.maps[-1] if ": packoffset(" in s else symbols.maps[0]
+            scope[name] = decl
+        elif active:
+            # An unrecognised declaration can hide a known float. Do not borrow its outer type.
+            shadow = re.match(r"(?:\w+\s+)+(\w+)\s*([\[=;,])", s)
+            if shadow:
+                if shadow[2] == ",":
+                    return []
+                symbols[shadow[1]] = None
+        if not formula:
+            flush()
+            packed.clear()
+            seen.clear()
+            continue
+        pattern, reads, tokens = formula
+        key = decl["qual"], tuple(t[0] for t in tokens)
+        if key in seen:
+            flush()
+            hints.append(dict(start=n, lines=[lines[n-1].strip()], outputs=[name], sameAs=seen[key]))
+            continue
+        seen[key] = dict(line=n, name=name)
+        if (shape != (decl["qual"], pattern) or len(group) == 4
+                or group and (group[-1][0] != n-1 or any(d["name"] in reads for _, d, _ in group))):
+            flush()
+        shape = decl["qual"], pattern
+        group.append((n, decl, tokens))
+    flush()
+    return hints if len(symbols.maps) == 1 else []

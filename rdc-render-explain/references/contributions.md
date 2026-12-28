@@ -9,7 +9,7 @@
 
 ## 先追关键分支
 
-用户问“本次读写了什么”时只查本次调用。要解释遮挡、模板、混合或输入来源时，优先在 [报告](report.md) 的消费节点写 `focusSources`，用 `report --auto-io`。例如深度与模板共用同一附件，若只问遮挡且原因是深度测试，就只追 `depth`。已有片元记录时，排除没有命中该次调用的附件坐标；纹理读取不要求消费事件在输入纹理上留下片元。
+用户问“本次读写了什么”时只查本次调用。解释遮挡、模板、混合或输入来源时，按疑点看像素历史、实际测试状态或资源版本。要在[报告](report.md)里自动补证，可在消费节点写 `focusSources`，用 `report --auto-io`。例如深度与模板共用同一附件，若只问遮挡且原因是深度测试，就只追 `depth`。已有片元记录时，排除没有命中该次调用的附件坐标；纹理读取不要求消费事件在输入纹理上留下片元。
 
 需要沿多个事件向前调查时，从观察事件出发。已有 [局部取证](region.md) 回执就用 `--trace` 指定，可重复传不同资源；没有坐标时省略。数字只示范语法，不指定物体类别或管线类型。
 
@@ -23,7 +23,20 @@ python -B -X utf8 "<工具>" inspect "<场景.rdc>" --eids 48 --upstream --trace
 
 GUI 列出 `inspect_texture_usage` 时，同层同 RID 合并到最晚的观察点，再按各自的 EID 截取 `follow[].uses`。只有 schema 声明 `timeline_only` 才按偏移续页，每页 128 项；旧桥接按 EID 续查，保留同一 EID 的不同使用。缺工具时仍用绘制搜索和已知绑定，旧目录不会长期缓存。服务升级后同一目录可自动重试。看 `usage_complete` 和 `usage_error`：记录不全就明确缺口。`version_eid` 只是最近可能写入的线索，不能代替像素、版本或读取证据。
 
-遇到 Copy / Resolve，知道可疑来源时加 `--copy-source "ResourceId::35"` 核对同一事件的两端，确认区域和子资源后再从源继续。遇到 Clear / Discard 先核对覆盖范围，不跨过断点把此前绘制视为已保留的内容。Barrier 不是生产者。
+## 从写入查去向
+
+用户问“这个资源后来给谁用”，从指定写入时刻的版本向后看使用记录。按实际阶段和槽位核对消费者的采样、读取范围和通道。下次覆盖、清除或复制可能改变版本；局部写入只影响部分位置。使用记录仅能定位的消费者标成候选，不把同一 RID 的所有调用串成一条链。
+
+## 复制和历史断点
+
+遇到 Clear / Discard 先核对覆盖范围，不跨过断点把此前绘制视为已保留的内容。遇到 Copy / Resolve 可用 `--copy-source "ResourceId::35"` 指定候选源。
+
+`find_draws_by_resource` 的绘制列表可能为空，不能据此判定资源没被写过。先用像素历史找写入事件。GUI 支持使用时间线时，优先用 `inspect --upstream` 加 `--copy-source` 核对复制两端。若仍缺使用记录且用户允许 headless，再通过同一 MCP 为同一路径显式另开 `backend="headless"` 的句柄。核对捕获、事件和资源标识后：
+
+1. 用该句柄调用 `list_backend_tools`，若列出 `get_resource_usage`，按实际 schema 调用 `call_backend_tool(capture_id=该句柄,tool_name="get_resource_usage",arguments={"resourceId":"ResourceId::…"})`。
+2. 在目标与候选源的 entries 里找同一 eventId 的 CopyDst / CopySrc 或对应的 Resolve 记录；核对尺寸、子资源和内容，再从源的上一次有效写入继续。Barrier 不是绘制。只有颜色相似时不画已确认的复制边。最后释放这个额外句柄。
+
+限定 headless 时只用对应工具支持的查询，区分声明和真实绑定，缺少的像素历史、源码或交互报告能力要具体说明。脚本明确要求 GUI，不自动切换后端。
 
 ## 深度只读时，模板仍可能变化
 
@@ -65,7 +78,7 @@ python -B -X utf8 "<工具>" inspect "<场景.rdc>" --eids 17 31 42 -o "<输出>
 python -B -X utf8 "<工具>" inspect "<场景.rdc>" --eids 48 --reuse "<输出>/candidates.json" --follow "ResourceId::77" -o "<输出>/join-refined.json"
 ```
 
-**候选为空或时间对不上时：** GUI 的 `find_draws_by_resource` 翻完页也可能漏掉 Dispatch。对消费者读取的纹理坐标查 `pixel_history`。如果有 `directShaderWrite`，核对该事件的 UAV、写入坐标和前后值，再看消费者的 Load 或采样。若不支持历史，沿已查事件的 `bound.next_uses` 找线索，或只查可疑区间的 Dispatch。用 `--reuse` 或带绑定的索引把已查写入加入候选。复制、清除、历史帧按 [断点处理](../SKILL.md#遇到-copyresolve-或历史断点) 核实。
+**候选为空或时间对不上时：** GUI 的 `find_draws_by_resource` 翻完页也可能漏掉 Dispatch。对消费者读取的纹理坐标查 `pixel_history`。如果有 `directShaderWrite`，核对该事件的 UAV、写入坐标和前后值，再看消费者的 Load 或采样。若不支持历史，沿已查事件的 `bound.next_uses` 找线索，或只查可疑区间的 Dispatch。用 `--reuse` 或带绑定的索引把已查写入加入候选。复制、清除、历史帧按 [断点处理](#复制和历史断点) 核实。
 
 ## 用反例决定是否收工
 

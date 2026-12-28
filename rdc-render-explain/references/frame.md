@@ -1,18 +1,18 @@
 # 看一帧
 
-## 首次看帧：先交付可选事件的概览
+## 需要整帧导航时
 
 ```powershell
 python -B -X utf8 "<工具>" scan "<场景.rdc>" -o "<输出>/overview.html"
 ```
 
-先发 `overview.html` 和一两句关键观察。它只读 Pass 摘要与动作目录；同名 `overview.json` 留作索引。只需 JSON 时用 `scan -o "<输出>/frame.json"`。用户可在 HTML 里跨组勾选 Draw / Dispatch，点“复制定位”取得捕获名与 EID 列表。已指定 EID、像素或目标时直接查，不要求用户操作页面。
+问整帧流程时，给出 `overview.html` 和关键观察。它只读 Pass 摘要与动作目录；同名 `overview.json` 留作索引。只看概览不查绑定、不导图、不反编译。只需 JSON 时用 `scan -o "<输出>/frame.json"`。用户可在 HTML 里跨组勾选 Draw / Dispatch，点“复制定位”取得捕获名与 EID 列表。已指定 EID、像素或目标时直接查，不要求用户操作页面。
 
 分组用于导航，不代表已验证的资源链。Pass 可能截断，Marker 父 EID 可能大于子绘制；分段或不完整的目录不推断父子关系。检查 Action 中的 render pass 开始/结束、Copy、Resolve、Clear 和 Present，区分无工作量与间接参数未知。多个 Present、VR 双眼或离屏渲染不能凭最大 EID 决定最终表面。
 
 ## 精查：只请求影响结论的事件
 
-如果整帧概览之后还要展开一组关键绘制，复用索引按[关键绘制速览](report.md#关键绘制速览)先看主图。不重复跑概览。只查数值或绑定仍用下面的 JSON 命令。
+已知 EID 不必生成概览。只查数值或绑定用 JSON。需要看累计主图可用[关键绘制速览](report.md#关键绘制速览)，要看本次实际改动则用[指定附件差分](report.md#只看哪些像素变了)。
 
 从明确的目标、最终写入、合成点或真正不确定的阶段边界开始。单查绑定用下例；解释成因时按 [贡献追踪](contributions.md) 只追影响结论的资源。初次概览不做回溯。示例数字要换成实际捕获中的事件：
 
@@ -20,7 +20,7 @@ python -B -X utf8 "<工具>" scan "<场景.rdc>" -o "<输出>/overview.html"
 python -B -X utf8 "<工具>" inspect "<场景.rdc>" "<输出>/overview.json" --eids 41 48 53 -o "<输出>/detail.json"
 ```
 
-有索引就复用；已知 EID 可省略索引。同一输出目录自动复用缓存，也可用 `--reuse "<输出>/detail.json"` 指定已有精查回执。输出用新文件名。检查 `binding_queries`、`reused`、`binding_errors`、`truncated_eids` 与 `incomplete_stages`。用 `bound.truncated_fields` 定位截断字段；`out_next` 截断只说明后续使用举例不全。
+没有索引就省略 `"<输出>/overview.json"`。多事件可加 `--brief` 看最多 8 组候选，`omitted` 是未展示组数；完整 JSON 不变，分组不表示输入相同。同一输出目录自动复用缓存，也可用 `--reuse "<输出>/detail.json"` 指定已有精查回执。输出用新文件名。检查 `binding_queries`、`reused`、`binding_errors`、`truncated_eids` 与 `incomplete_stages`。用 `bound.truncated_fields` 定位截断字段；`out_next` 截断只说明后续使用举例不全。
 
 **事件号相同，Shader ID 却不一致时**，先核对绑定，再解读代码。GUI 桥接返回 `replay_seeks=0` 只表示跳过了定位，不能证明控制器仍在这笔绘制。精查会单独补查可疑项；新版窗口支持用 `view="full"` 强制定位。若 `--details` 指向已识别的错包，用 `inspect --eids` 重取所需事件并换用新回执。不要把旧回执里的槽位与新 Shader 拼在一起。
 

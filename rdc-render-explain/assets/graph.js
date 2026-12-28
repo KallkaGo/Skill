@@ -119,7 +119,7 @@ function renderGraph(report, width, offset=0) {
     const number = add(group, "text", {x:markerX + markerWidth / 2, y:center + 5, "text-anchor":"middle",
       "font-family":mono, "font-size":15, "font-weight":600, fill:quiet});
     number.textContent = String(offset + index + 1).padStart(2, "0");
-    const view = node.views?.[0], rgb = view && images?.[view.key]?.rgb;
+    const view = effectFocus.initial(node), rgb = view && images?.[view.key]?.rgb;
     const hasImage = rgb?.startsWith("data:image/png;base64,");
     const imageWidth = compact ? Math.min(contentWidth, 320) : Math.round(width * .2);
     const mainWidth = contentWidth - (hasImage && !compact ? imageWidth + 24 : 0);
@@ -232,7 +232,7 @@ function standaloneChart(){
       // Only the captured textures are raster; text, shapes and edges remain SVG.
       const thumbs={},c=document.createElement("canvas");
       for(const n of report.nodes){
-        const view=n.views?.[0];
+        const view=effectFocus.initial(n);
         if(!view||thumbs[view.key])continue;
         const img=await loadImage(report.images[view.key].rgb);
         const ratio=Math.min(1,560/img.width,340/img.height);

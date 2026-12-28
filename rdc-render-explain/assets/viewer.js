@@ -165,7 +165,7 @@ function renderSteps(force=false){
     b.title=n.title+" · "+eventRange(n);
     const thumb=el("span",String(idx+1).padStart(2,"0"),"thumb");
     if(n.views?.length){
-      const img=textureThumb(n.views[0]);img.loading="lazy";
+      const img=textureThumb(effectFocus.initial(n));img.loading="lazy";
       thumb.replaceChildren(img);
     }
     const label=el("span","");
@@ -336,7 +336,7 @@ function timeline(){
   renderCoverage();
 }
 
-function choose(n,vi=0,target=null){
+function choose(n,vi,target=null){
   $("status").hidden=true;
   if(!target)$("eid").value="";
   if(!$("overview").hidden||(!$("flowPane").hidden&&target&&n.eid!==target))showOverview(false);
@@ -357,7 +357,7 @@ function choose(n,vi=0,target=null){
     const target=/^E(?:ID\s*)?(\d+)$/.exec(part);
     const eid=target&&Number(target[1]);
     const next=target&&(byEid.get(eid)||nodes.find(d=>d.ops?.some(op=>op.eid===eid)));
-    $("note").append(next&&eid!==n.eid?btn(part,()=>choose(next,0,eid)):part);
+    $("note").append(next&&eid!==n.eid?btn(part,()=>choose(next,undefined,eid)):part);
   }
   $("bindingArea").open=false;
   sourceChecks(n);
@@ -388,7 +388,7 @@ function choose(n,vi=0,target=null){
   viewStrip(n.views||[]);
   $("media").hidden=!n.views?.length;
   $("toggleMark").hidden=$("media").hidden;
-  selectView(n.views?.[vi]);
+  selectView(vi===undefined?effectFocus.initial(n):n.views?.[vi]);
   stageEvents(n,target);
   if(!$("flowPane").hidden){
     $("gotoCode").hidden=true;
@@ -427,7 +427,7 @@ function buildGuide(){
     const item=btn("",()=>activate(frameReport,n));
     item.className="guideItem";item.dataset.eid=n.eid;
     const picture=el("span","","guidePicture");
-    const v=n.views?.[0];
+    const v=effectFocus.initial(n);
     if(v){
       const img=textureThumb(v,frameReport.images);
       img.loading="lazy";picture.append(img);
@@ -491,12 +491,12 @@ function activate(report,stage=null,target=null){
   // In a combined report, open the overview at the first analyzed local effect.
   const related=quick&&reports.frame&&nodes.find(n=>n.events.some(e=>e[0]===reports.focus.nodes[0].eid));
   const initial=selection?byEid.get(selection.eid):related||byEid.get(data.start)||nodes.find(n=>n.views?.length)||nodes[0];
-  const firstView=selection?initial.views.findIndex(v=>isMatch(selection,initial,v)):0;
+  const firstView=selection?initial.views.findIndex(v=>isMatch(selection,initial,v)):undefined;
   $("original").onclick=()=>choose(initial,firstView);
   const last=bookmarks.get(data);
   if(quick)quickJumps();
   timeline();
-  if(stage)choose(stage,0,target);
+  if(stage)choose(stage,undefined,target);
   else choose(last?last.node:initial,last?last.index:firstView);
   sidebar(desiredDesktopOpen(),true);
 }

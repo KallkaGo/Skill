@@ -194,25 +194,31 @@ async def follow(query, rows, inputs, known, *, incomplete_roots=False, requeste
                 indexed_matches=matches, shader_matches=shared, scope="draw_usage_and_known_bindings")
 
 
+def check_boundaries(node, available=None):
+    stops = node.get("boundaries", {})
+    if not isinstance(stops, dict) or not all(isinstance(v, str) and v.strip() for v in stops.values()):
+        raise ValueError(f"E{node['eid']}: boundaries must map each RID to its reason")
+    if (available is not None and not stops.keys() <= available.keys()
+            or any(link["rid"] in stops for link in node.get("links", ()))):
+        raise ValueError(f"E{node['eid']}: boundaries need a followed RID without a producer link")
+
+
 def review_sources(node, row, work=None, traces=None, *, proposals=(), anchors=None):
     """Gate all outgoing report representations, including Flow, sidebar and exported graph."""
     followed = row.get("follow")
     stops = node.get("boundaries", {})
-    if not isinstance(stops, dict) or not all(isinstance(v, str) and v.strip() for v in stops.values()):
-        raise ValueError(f"E{node['eid']}: boundaries must map each RID to its reason")
     branches_by_id = {s["rid"]: s for s in followed or []}
     links = node.get("links", [])
     claimed = {link["rid"] for link in links}
     requested = requested_sources(node)
     focus = {(f["rid"], f["use"]) for f in node.get("focusSources", ())}
-    if requested is not None and stops and row.get("bound"):
+    if requested is not None and isinstance(stops, dict) and stops and row.get("bound"):
         # A scoped report can honor a stated stopping point on a real binding
         # without looking up its history. It is not evidence of a frame input.
         roles = branches(row["bound"], set())
         for rid in stops.keys() & roles.keys():
             branches_by_id.setdefault(rid, dict(rid=rid, roles=roles[rid], candidates=[]))
-    if stops.keys() & claimed or not stops.keys() <= branches_by_id.keys():
-        raise ValueError(f"E{node['eid']}: boundaries need a followed RID without a producer link")
+    check_boundaries(node, branches_by_id)
     if followed is not None or row.get("source_gaps"):
         node["sourceGaps"] = (binding_gaps(row["bound"]) if followed is not None else []) + row.get("source_gaps", [])
     node["followed"] = followed is not None and (requested is None or bool(requested & branches_by_id.keys()))

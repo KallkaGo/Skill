@@ -156,7 +156,12 @@ async def collect_constants(query, rows, programs):
             extent = constant_extent(block, bound)
             label = f"{stage.upper()} b{slot}"
             if extent < 16:
-                result["gaps"].append(f"{label} 绑定不唯一、未绑定或大小与声明不符")
+                size = bound.get("blockByteSize") if bound else None
+                declared = 16 * block["count"]
+                if type(size) is int and size != declared:
+                    result["gaps"].append(f"{label} HLSL 声明 {declared} 字节，反射块 {size} 字节，不能按此布局取值")
+                else:
+                    result["gaps"].append(f"{label} 绑定不唯一、未绑定或大小与声明不符")
                 continue
             record = dict(stage=stage, sid=sid, slot=slot, bound=bound, lanes={})
             result["blocks"].append(record)

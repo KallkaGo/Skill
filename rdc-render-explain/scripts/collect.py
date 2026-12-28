@@ -7,20 +7,44 @@ from collections import defaultdict
 from changes import UnsupportedComparison, mask_alpha
 from contributions import frame_input, known_outputs, requested_sources
 from draw_io import shader_inputs, witnesses
-from fusion import (FusionError, SessionFailure, actions, check_view, replay_epoch, samples,
-                    supports, unwrap)
+from fusion import (FusionError, SessionFailure, StaleEvidence, actions, check_view, read_many,
+                    replay_epoch, samples, supports, unwrap)
 from overview import mrt_unwritten_reason
 from pixels import group_fragments, index_trace
 from probes import GROUP, trace_rounds
+
+
+def auto_trace_name(end, rid):
+    return f"自动取证 E{end} · {rid}"
 
 
 def _plain(info):
     return all(info.get(k) == 1 for k in ("depth", "arraysize", "ms_samples", "mips"))
 
 
+def _source_lines(packet, eid, stage, sid):
+    if not isinstance(packet, dict):
+        return
+    data = unwrap(packet)
+    if not isinstance(data, dict):
+        return
+    file, shader, meta = data.get("file"), data.get("shader"), packet.get("meta") or {}
+    if (type(data.get("eid")) is not int or data["eid"] != eid or data.get("stage") != stage
+            or not isinstance(shader, dict) or shader.get("sid") != sid or data.get("kind", "source") != "source"
+            or not isinstance(meta, dict) or meta.get("truncated") or data.get("truncated")
+            or data.get("complete") is False or data.get("errors")
+            or not isinstance(file, dict) or file.get("truncated") is not False):
+        return
+    lines = file.get("lines")
+    if isinstance(lines, list) and all(isinstance(s, dict) and s.get("line") == i and isinstance(s.get("text"), str)
+                                       for i, s in enumerate(lines, 1)):
+        return [s["text"] for s in lines]
+
+
 async def _shader_sources(query, active, programs):
     """Reuse one program per SID and stage, but resolve its bound resources separately at each EID."""
     shared = {(stage, p["sid"]): p for (_, stage), p in programs.items() if p.get("_source")}
+    missing, needs = {}, []
     for row in active:
         eid, bound = row["eid"], row["bound"]
         for stage, packet in bound["stage_textures"].items():
@@ -33,31 +57,46 @@ async def _shader_sources(query, active, programs):
                 raise ValueError(f"E{eid}: {stage} receipt conflicts with bound program")
             if current and current.get("_source"):
                 continue
+            needs.append((row, stage, sid))
             if (stage, sid) not in shared:
-                try:
-                    data = unwrap(await query("get_shader_info", event_id=eid, stage=stage, mode="source",
-                                              offset=0, max_lines=10000))
-                    file = data.get("file") or {}
-                    lines = file.get("lines") or []
-                    if (data.get("eid") != eid or data.get("stage") != stage
-                            or (data.get("shader") or {}).get("sid") != sid
-                            or data.get("kind", "source") != "source" or file.get("truncated") is not False
-                            or not lines or not all(isinstance(s, dict) and s.get("line") == i
-                                                    and isinstance(s.get("text"), str) for i, s in enumerate(lines, 1))):
-                        raise FusionError("未取得可核对的完整源文件")
-                    shared[stage, sid] = dict(sid=sid, _source=[s["text"] for s in lines])
-                except SessionFailure:
-                    raise
-                except FusionError as exc:
-                    shared[stage, sid] = str(exc)[:150]
-            source = shared[stage, sid]
-            if isinstance(source, str):
-                row.setdefault("_source_gaps", {})[stage] = source
-            elif not current:
-                programs[eid, stage] = source
-            else:
-                # A reading's line references belong to the reconstruction, not a debug source file.
-                row.setdefault("_sources", {})[stage] = source
+                missing.setdefault((stage, sid), eid)
+
+    cache = getattr(query, "cache", None)
+    requests = []
+    for (stage, sid), eid in missing.items():
+        args = dict(event_id=eid, stage=stage, mode="source", offset=0, max_lines=10000)
+        # A subset report may choose a different representative draw for the same
+        # static program. Keep one pointer to its validated packet, not another copy.
+        origin = cache.get("source_event", [stage, sid]) if cache else None
+        if origin is not None and cache.contains("get_shader_info", dict(args, event_id=origin)):
+            args["event_id"] = origin
+        requests.append(args)
+    keys = iter(missing)
+    async for args, item in read_many(query, "get_shader_info", requests):
+        stage, sid = next(keys)
+        try:
+            lines = _source_lines(unwrap(item), args["event_id"], stage, sid)
+            if not lines:
+                if cache:
+                    cache.invalidate("get_shader_info", args)
+                raise FusionError("未取得可核对的完整源文件")
+            shared[stage, sid] = dict(sid=sid, _source=lines)
+            if cache and args["event_id"] == missing[stage, sid]:
+                cache.put("source_event", [stage, sid], args["event_id"])
+        except (SessionFailure, StaleEvidence):
+            raise
+        except FusionError as exc:
+            shared[stage, sid] = str(exc)[:150]
+
+    for row, stage, sid in needs:
+        source = shared[stage, sid]
+        if isinstance(source, str):
+            row.setdefault("_source_gaps", {})[stage] = source
+        elif not programs.get((row["eid"], stage)):
+            programs[row["eid"], stage] = source
+        else:
+            # A reading's line references belong to the reconstruction, not a debug source file.
+            row.setdefault("_sources", {})[stage] = source
 
 
 async def _descriptor_reads(query, row, *, pages=None):
@@ -66,7 +105,9 @@ async def _descriptor_reads(query, row, *, pages=None):
     cache, epoch = getattr(query, "cache", None), replay_epoch(query)
     key = dict(event_id=eid, category="srv", evidence="all", view="full")
     cached = cache.get("descriptor_reads:1", key) if cache else None
-    if cached and pages is None and (not epoch or cached["epoch"] == epoch):
+    if cached and (not epoch or cached["epoch"] == epoch) and (pages is None or "pages" in cached):
+        if pages is not None:
+            pages.extend(cached["pages"])
         return {tuple(r) for r in cached["reads"]}
     if not await supports(query, "get_descriptor_access", "descriptor_access_v1"):
         raise FusionError("当前窗口无动态访问证据，且没有匹配的 Shader 读取代码")
@@ -116,7 +157,10 @@ async def _descriptor_reads(query, row, *, pages=None):
         else:
             raise FusionError("描述符结果不完整")
     if cache:
-        cache.put("descriptor_reads:1", key, dict(epoch=epoch, reads=list(result)))
+        record = dict(epoch=epoch, reads=list(result))
+        if pages is not None:
+            record["pages"] = pages
+        cache.put("descriptor_reads:1", key, record)
     return result
 
 
@@ -360,7 +404,7 @@ async def supplement(query, active, anchors, traces, spec, programs, rows, cover
                 continue
             receipt = await point_receipt(query, spec["capture"], rid, end, info, xy)
             trace = index_trace(receipt, spec["capture"])
-            name = f"自动取证 E{end} · {rid}"
+            name = auto_trace_name(end, rid)
             if study:
                 study.receipts[name] = receipt
             traces[name] = trace

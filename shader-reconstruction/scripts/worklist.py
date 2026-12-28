@@ -8,6 +8,7 @@ from assist import repetitions, scaffold
 from compose import assemble
 from reading_cache import cache, directory, peers, reusable, save
 from review import static_review, validate
+from slices import slice_text
 from unity_symbols import canonical, local_file, read_json
 import variants
 
@@ -68,7 +69,10 @@ def publish(folder, job, item, layout, named, text, review):
         fields = scaffold(raw, named, layout)
         if fields:
             write(folder / "bindings.hlsl", fields)
-        write(folder / "assist.json", dict(cost=cost, repetitions=repetitions(raw)))
+        hints = repetitions(raw)
+        write(folder / "assist.json", dict(cost=cost, repetitions=hints))
+        if job["required"]:
+            write(folder / "focus.txt", slice_text(raw, hints=hints))
     # Nothing is visible to a worker until all of this program's files are closed.
     with connect(folder.parent) as db:
         db.execute("""INSERT INTO tasks (id,job,required,cost,blob,raw,named,layout,text,review)
@@ -129,6 +133,21 @@ def verify_inputs(row, folder, job):
             (job["named"] and source(local_file(folder, NAMED, (".hlsl",))) != row["named"]) or
             (row["layout"] != "null" and canonical(read_json(local_file(folder, "symbols.json", (".json",)))) != row["layout"])):
         raise ValueError(f"{job['id']}: original sources or layout changed; prepare a new work directory")
+
+
+def focus(args):
+    """Inspect a published task without acquiring it, changing its review or opening a library."""
+    with connect(args.work) as db:
+        if db.execute("SELECT state FROM plan").fetchone()[0] == "failed":
+            raise ValueError("Preparation failed; discard the incomplete worklist")
+        row = db.execute("SELECT * FROM tasks WHERE id=?", (args.job,)).fetchone()
+        if not row or not re.fullmatch(r"shader|E[0-9]+-[a-z]+", args.job):
+            raise ValueError("Select a published job ID from status")
+        verify_inputs(row, args.work / args.job, json.loads(row["job"]))
+    kind = "named" if args.named else "raw"
+    if not row[kind]:
+        raise ValueError(f"No {kind} source for {args.job}")
+    return slice_text(row[kind], lines=args.lines, depth=args.depth, kind=kind)
 
 
 def confirm(work, plan):
@@ -235,7 +254,20 @@ def check(db, library, row, job, folder, scope):
     return dict(status="checked", id=job["id"], scope=review["scope"], sections=len(review["sections"]))
 
 
-def dispatch(args):
+def check_many(args):
+    # A bad citation must not roll back other programs or leave an implicit claim behind.
+    checked, failed = [], {}
+    for key in dict.fromkeys(args.jobs):
+        try:
+            if not key:
+                raise ValueError("Expected an explicit job ID")
+            checked.append(dispatch(args, batch_id=key))
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+            failed[key] = f"{type(exc).__name__}: {exc}"
+    return dict(checked=checked, failed=failed)
+
+
+def dispatch(args, *, batch_id=None):
     if args.command == "status":
         return status(args.work)
     with connect(args.work) as db:
@@ -245,8 +277,8 @@ def dispatch(args):
             raise ValueError("Preparation failed; use a fresh work directory")
         if not args.worker.strip():
             raise ValueError("Expected a worker name")
-        key = args.job
-        if args.command == "next":
+        key = args.job if batch_id is None else batch_id
+        if args.command == "next" or batch_id is not None:
             rows = ordered(db)
             key = claim(db, rows, args.worker, key)
             if not key:

@@ -41,7 +41,7 @@ def inputs(args):
         data = json.loads(sys.stdin.readline()) if stream else json.load(sys.stdin)
     else:
         base, data = args.input.parent, read_json(args.input)
-    groups, by_sid, seen = {}, {}, set()
+    groups, by_sid, seen, bytecodes = {}, {}, set(), {}
     for row in data["shaders"]:
         eid, stage, sid = row["eid"], row["stage"], row["sid"]
         if type(eid) is not int or eid <= 0 or (eid, stage) in seen or not isinstance(sid, str) or not sid:
@@ -50,7 +50,10 @@ def inputs(args):
         key = by_sid.setdefault((stage, sid), f"E{eid}-{stage}")
         if not row.get("bytecode"):
             raise ValueError(f"{key}: missing bytecode; use a fresh shader receipt with --no-cache")
-        blob = local_file(base, row["bytecode"], (".bin", ".dxbc", ".dxil")).read_bytes()
+        name = row["bytecode"]
+        if name not in bytecodes:
+            bytecodes[name] = local_file(base, name, (".bin", ".dxbc", ".dxil")).read_bytes()
+        blob = bytecodes[name]
         if key not in groups:
             groups[key] = dict(blob=blob, program=inspect_program(blob), uses=[], file=row["file"])
         item = groups[key]
@@ -66,7 +69,14 @@ def inputs(args):
 
 def ready_groups(args, groups):
     if not getattr(args, "stream", False):
-        yield from sorted(groups, key=lambda k: -len(groups[k]["raw"]))
+        requested = set(args.key_shaders or ())
+
+        def priority(key):
+            item = groups[key]
+            key_use = any(f"{u['eid']}:{item['program']['stage']}" in requested for u in item["uses"])
+            return not key_use, -len(item["raw"])
+
+        yield from sorted(groups, key=priority)
         return
     remaining = set(groups)
     for line in sys.stdin:
@@ -262,14 +272,24 @@ def main():
     cache_options.add_argument("--cache-dir", type=Path)
     cache_options.add_argument("--no-cache", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
+    focus = commands.add_parser("slice", parents=[common], help="Read source context without claiming a job")
+    focus.add_argument("--job", required=True)
+    focus.add_argument("--lines", type=int, nargs="+", help="Trace specific original line numbers")
+    focus.add_argument("--depth", type=int, choices=range(1, 17), default=10, metavar="1..16")
+    focus.add_argument("--named", action="store_true", help="Use the named source's own line numbers")
     for action, help_text in (("status", "Show pending and active programs"),
                               ("next", "Claim the most useful ready program"),
-                              ("check", "Validate and save one claimed reconstruction"),
+                              ("check", "Validate and save one claimed reconstruction or an authored batch"),
                               ("release", "Return unfinished work without deleting files")):
         cmd = commands.add_parser(action, parents=[common], help=help_text)
         if action != "status":
             cmd.add_argument("--worker", required=True)
-            cmd.add_argument("--job", required=action != "next", help="Program ID from the worklist")
+            if action == "check":
+                selection = cmd.add_mutually_exclusive_group(required=True)
+                selection.add_argument("--job", help="Check one claimed program")
+                selection.add_argument("--jobs", nargs="+", help="Claim and check independent, already authored programs")
+            else:
+                cmd.add_argument("--job", required=action != "next", help="Program ID from the worklist")
     receipt = argparse.ArgumentParser(add_help=False, parents=[common])
     receipt.add_argument("input", type=Path, help="study/shaders receipt, or a binary with --raw")
     receipt.add_argument("--raw", type=Path, help="Unmodified Ruri HLSL for an independent binary")
@@ -286,6 +306,15 @@ def main():
     done.add_argument("--emit", action="store_true", help="Send validated editions to the RDC report builder")
     args = parser.parse_args()
     try:
+        if args.command == "slice":
+            print(worklist.focus(args), end="")
+            return
+        if args.command == "check" and args.jobs:
+            result = worklist.check_many(args)
+            print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+            if result["failed"]:
+                parser.exit(1)
+            return
         if args.command not in ("prepare", "finish"):
             print(json.dumps(worklist.dispatch(args), ensure_ascii=False, allow_nan=False))
             return

@@ -213,6 +213,40 @@ def first_look_node(row, flip_y):
     return node
 
 
+def bind_views(node, anchor, *, inspected, include_depth, flip_outputs):
+    if inspected:
+        add_previews(node, anchor, include_depth=include_depth)
+    bound = anchor.get("bound", {})
+    if flip_outputs:
+        for view in node.get("views", ()):
+            if view.get("role") != "input" or view["rid"] == bound.get("depth"):
+                view.setdefault("flipY", True)
+    for code in node.get("code", []):
+        if "reading" not in code:
+            continue
+        if bound.get("shaders") is not None and bound["shaders"].get(code["stage"]) != code["sid"]:
+            raise ValueError(f"E{node['eid']}: shader receipt conflicts with bound program")
+        if code.get("steps") and not bound.get("shaders"):
+            raise ValueError(f"E{node['eid']}: supply --details to check annotated shader bindings")
+    slots = bound.get("rt_slots")
+    colors = [v for v in node.get("views", []) if "slot" in v]
+    if slots is not None and colors:
+        previews = {str(v["slot"]): v["rid"] for v in colors}
+        if len(previews) != len(colors) or previews != slots:
+            raise ValueError(f"E{node['eid']}: include the correct preview for every bound color slot")
+    outputs = set(known_outputs(anchor))
+    if not (bound.get("depth_state") or {}).get("write") and not (
+            (bound.get("stencil_state") or {}).get("enabled") is True and stencil_may_write(bound)):
+        outputs.discard(bound.get("depth"))
+    complete = "stage_textures" in bound and not {"out_rt", "out_uav"}.intersection(bound.get("truncated_fields", ()))
+    for view in node.get("views", []):
+        rid = view["rid"]
+        if view.get("role") == "input" and rid in outputs:
+            raise ValueError(f"E{node['eid']}: use an output with before for a read/write attachment")
+        if view.get("isolate") and complete and rid not in outputs and rid != bound.get("depth"):
+            raise ValueError(f"E{node['eid']}: {rid} is not a bound output for isolate")
+
+
 def frame_events(spec, rows, details=(), traces=None, *, proposals=None):
     """Attach evidence to each anchor. Only a frame has global action coverage."""
     work = {r["eid"]: r for r in rows if r["type"] in (*WORK, "Copy", "Clear") or r["name"].startswith("Present(")}
@@ -262,37 +296,8 @@ def frame_events(spec, rows, details=(), traces=None, *, proposals=None):
         anchor = work.get(node["eid"], {})
         if anchor.get("stops"):
             node["stops"] = anchor["stops"]
-        if node["eid"] in inspected:
-            add_previews(node, anchor, include_depth=spec["mode"] == "region" or "follow" in anchor)
-        bound = anchor.get("bound", {})
-        if spec.get("flipOutputs"):
-            for view in node.get("views", ()):
-                if view.get("role") != "input" or view["rid"] == bound.get("depth"):
-                    view.setdefault("flipY", True)
-        for code in node.get("code", []):
-            if "reading" not in code:
-                continue
-            if bound.get("shaders") is not None and bound["shaders"].get(code["stage"]) != code["sid"]:
-                raise ValueError(f"E{node['eid']}: shader receipt conflicts with bound program")
-            if code.get("steps") and not bound.get("shaders"):
-                raise ValueError(f"E{node['eid']}: supply --details to check annotated shader bindings")
-        slots = bound.get("rt_slots")
-        colors = [v for v in node.get("views", []) if "slot" in v]
-        if slots is not None and colors:
-            previews = {str(v["slot"]): v["rid"] for v in colors}
-            if len(previews) != len(colors) or previews != slots:
-                raise ValueError(f"E{node['eid']}: include the correct preview for every bound color slot")
-        outputs = set(known_outputs(anchor))
-        if not (bound.get("depth_state") or {}).get("write") and not (
-                (bound.get("stencil_state") or {}).get("enabled") is True and stencil_may_write(bound)):
-            outputs.discard(bound.get("depth"))
-        complete = "stage_textures" in bound and not {"out_rt", "out_uav"}.intersection(bound.get("truncated_fields", ()))
-        for view in node.get("views", []):
-            rid = view["rid"]
-            if view.get("role") == "input" and rid in outputs:
-                raise ValueError(f"E{node['eid']}: use an output with before for a read/write attachment")
-            if view.get("isolate") and complete and rid not in outputs and rid != bound.get("depth"):
-                raise ValueError(f"E{node['eid']}: {rid} is not a bound output for isolate")
+        bind_views(node, anchor, inspected=node["eid"] in inspected,
+                   include_depth=spec["mode"] == "region" or "follow" in anchor, flip_outputs=spec.get("flipOutputs"))
     if spec["mode"] != "frame":
         if details and not inspected and proposals is None:
             raise ValueError("No inspected events in this region")

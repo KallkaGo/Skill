@@ -8,7 +8,7 @@ $("goEid").onclick=()=>{
   const n=report.nodes.find(d=>d.eid===eid)||report.nodes.find(d=>report.mode==="overview"?d.events.some(e=>e[0]===eid):
     d.ops?d.ops.some(op=>op.eid===eid):d.range&&d.range[0]<=eid&&eid<=d.range[1]);
   if(!n)return notify("报告未收录这个 EID");
-  if($("guide").hidden)choose(n,0,eid);else activate(report,n,eid);
+  if($("guide").hidden)choose(n,undefined,eid);else activate(report,n,eid);
   if(!quick&&!n.ops&&n.eid!==eid)notify("已到所在阶段，预览为 "+idLabel(n));
 };
 const picked=new Set();

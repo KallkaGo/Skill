@@ -2,6 +2,20 @@
 const effectFocus=(()=>{
   const bound=n=>n.ops?.find(op=>op.eid===n.eid)?.bound;
   const isDepth=(n,v)=>!!v.rid&&bound(n)?.depth===v.rid;
+  function main(n){
+    const all=(n.views||[]).filter(v=>v.role!=="input");
+    const selected=all.find(v=>v.rid===(n.displayRid??n.focusRid));
+    if(selected)return selected;
+    // Older reports have native counts but no preview ranking.
+    const active=all.filter(v=>!v.unwritten);
+    for(const ch of ["RGB","A"]){
+      const count=v=>v.change?.planes?.[ch]?.[1]||0;
+      const colors=active.filter(v=>!isDepth(n,v)&&count(v));
+      if(colors.length)return colors.reduce((a,b)=>count(a)>=count(b)?a:b);
+    }
+    return active.find(v=>Object.values(v.change?.planes||{}).some(p=>p[1]>0))||active[0]||all[0];
+  }
+  const initial=n=>(n.focusRid||n.displayRid||n.story?main(n):null)||n.views?.[0];
 
   function layout(n,v,pics){
     const fmt=(bound(n)?.depth_meta?.fmt||pics[v.key]?.fmt||"").toUpperCase().replace(/^DXGI_FORMAT_/,"");
@@ -70,10 +84,10 @@ const effectFocus=(()=>{
     const pic=pics[v.key];
     if(!pic?.rgb)throw Error("没有可用的输出预览");
     const {width:w,height:h}=pic,depth=isDepth(n,v),name=label(n,v,ch,pics);
-    // RT0 supplies spatial context only. Use the same native coordinates
+    // A color attachment supplies spatial context only. Use the same native coordinates
     // even if its own viewer thumbnail is smaller or uses another display flip.
-    const rt0=bound(n)?.rt_slots?.[0];
-    const other=depth&&rt0&&n.views?.find(a=>a.role!=="input"&&a.rid===rt0);
+    const contextRid=n.contextRid||Object.values(bound(n)?.rt_slots||{})[0];
+    const other=depth&&contextRid&&n.views?.find(a=>a.role!=="input"&&a.rid===contextRid);
     const rt=other&&pics[other.key];
     const context=rt?.rgb&&rt.width===w&&rt.height===h;
     const alpha=!depth&&ch==="A"&&pic.alpha;
@@ -93,5 +107,5 @@ const effectFocus=(()=>{
     }
     return {frame,mark,canMark};
   }
-  return {isDepth,label,channel,prepare};
+  return {isDepth,label,channel,prepare,main,initial};
 })();

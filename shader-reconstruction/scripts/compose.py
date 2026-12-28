@@ -14,6 +14,14 @@ def _source(text):
 
 
 def _citations(ranges, source, kind):
+    if isinstance(ranges, str):
+        pairs = []
+        for token in ranges.split(","):
+            match = re.fullmatch(r"\s*([1-9][0-9]*)(?:-([1-9][0-9]*))?\s*", token)
+            if not match:
+                raise ValueError(f"Expected {kind} line ranges such as 12,18-20")
+            pairs.append([int(match[1]), int(match[2] or match[1])])
+        ranges = pairs
     if not isinstance(ranges, list) or not ranges:
         raise ValueError(f"Expected {kind} ranges [[first, last], ...]")
     lines, code = source

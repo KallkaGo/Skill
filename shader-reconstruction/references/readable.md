@@ -4,12 +4,27 @@ RDC 报告只展示重构版。原稿、命名版与逐段引用留在本地用�
 
 ## 一支就绪就开工
 
-`rdc-render-explain` 的 `study` 和 `shaders` 会调用 `prepare`。在工作区根目录操作；把下例路径换成实际位置。看到 `<底稿名>.media/reading/.worklist.sqlite` 后就能领任务，不用等 `requests.json` 或整批图片。独立输入使用自己的 `--work`。如果准备时指定了重构库，给 `next`、`check`、`finish` 都加相同的 `--cache-dir`。
+`rdc-render-explain` 的 `study` 和 `shaders` 会调用 `prepare`。在工作区根目录操作；把下例路径换成实际位置。看到 `<底稿名>.media/reading/.worklist.sqlite` 后就能领任务，不用等 `requests.json` 或整批图片。独立输入使用自己的 `--work`。
+
+**本轮指定了重构库时**，给下例的 `next`、`check` 和单独执行的 `prepare`、`finish` 都加 `--cache-dir "<本轮重构库>"`。它对应 RDC 的 `--shader-cache-dir`，没单独指定则对应 RDC 的 `--cache-dir`。从零分析时用新目录，不要省略参数而回到工作区的共享库。报告自动复核时也要沿用 RDC 的本轮参数。
 
 ```powershell
 $reader = '<shader-reconstruction>/scripts/readable.py'
 $work = '<输出>/study.media/reading'
 python -B -X utf8 $reader status --work $work
+# 单人解读独立程序：先在各目录写好 parts.json，用实际就绪的任务 ID
+python -B -X utf8 $reader check --work $work --worker A --jobs E48-ps E53-cs
+```
+
+**批量核对独立稿。** 从 `pending` 选必做项，按问题从 `candidates` 补选。只在自己独用的工作单上直接写这些目录。每支仍需审阅原稿、核对公式和分支。若用了元数据，从 `requests.json` 确认各项的 `named`、`warning`，清单尚未生成时可先用下方的 `next` 领取查看。
+
+用下文的 `parts.json` 或双文件写法。`--jobs` 按已就绪的任务 ID 去重，逐支领取、核对和入库；它不搜索近似变体，也不为未领取的程序生成 `reuse` 编号。
+
+看回执的 `checked` 和 `failed`。有失败时退出码为 1，已通过的保留，失败项不会新增占用。修正后只重传失败的 ID。其他人占用的、已入库的或尚未就绪的项不能领；若自己有未完任务，先核对或归还它。整单仍须通过成稿复核，不能用批次成功代替。
+
+**需要变体参考或多人协作时**，先领取再写，用下面的命令代替批量核对：
+
+```powershell
 python -B -X utf8 $reader next --work $work --worker A
 # 按返回的 work 目录完成这一支；这里的 E48-ps 换成 job.id
 python -B -X utf8 $reader check --work $work --worker A --job E48-ps
@@ -20,11 +35,26 @@ python -B -X utf8 $reader check --work $work --worker A --job E48-ps
 - `requests.json` 是准备完成时的清单，实时领取情况看 `status`。每项 `uses` 列出本次绘制，`members` 是共用该程序的代表项。命中 `cached: true` 仍要看是否覆盖问题。旧摘录只讲颜色而本轮需要深度时，直接补全该目录的重构稿与引文，再用 `finish` 复核；完整模式不会命中局部摘录。
 - 按 `job.id` 读完整的 `shader.raw.hlsl`。有 `named: true` 再读 `shader.named.hlsl` 和 `symbols.json`，行号可能不同。先看 `warning`：配对冲突时保留原稿和中性名字，反编译器报错查 `ruri.log`。需要换符号或工具时从含字节码的底稿重新 `prepare` 到新目录，报告用 `--reading-dir` 指定它。
 
+## 按原行切片
+
+已就绪且需要新写的必选任务先读 `<任务>/focus.txt`。它按写出、返回、丢弃和资源访问向上找定义；列出原始行号、输入、位转换、精度、条件和写出。遇到多个赋值，核对各分支实际能到达哪些写出。候选任务、指定中间量或命名版用同一工作单续查，无需领取或重跑：
+
+```powershell
+python -B -X utf8 $reader slice --work $work --job E48-ps --lines 73 96 --depth 12
+python -B -X utf8 $reader slice --work $work --job E48-ps --named --lines 104
+```
+
+省略 `--lines` 按程序选入口。默认回查 10 层，最多展示 384 行。`--named` 的行号独立。遇到未展开定义、跨行、函数、循环或动态索引，回完整原稿确认。切片不分析执行路径；没有识别到入口也要检查实际输出。不要压缩数值、删除类型、`precise` 或位转换。每支仍须逐项说明输入、公式、分支和输出的核对依据。
+
+**先看切片中的并行分量和同式候选。** 最多列 12 条，优先选定行。比如 `L35-36 · a, b ← precise float2 lanes_L35 = v.yx * gain;` 表示第 35 行算出 a、第 36 行算出 b，对应向量的 x、y；保留输入的 y、x 顺序。后续只有 a 单独再乘一个系数时，另写 x 分量的修正。`lanes_L35` 是临时名字，不能据此认定物理含义或把候选当成成稿。
+
+任务目录的 `assist.json` 保留原稿候选、原行和分量顺序。`repetitions` 中的 `declaration` 合并相邻、互不读取、精度相同的 float 标量；`sameAs` 指向同一直线代码里先出现的同式。只识别逐行声明、已知 float 输入、固定索引、单分量和基础算术；不跨赋值、控制流或未知操作传播。函数调用、位转换和动态下标等仍读原行。候选仅供本地核对，不生成引文、数值样本或验收结论。
+
 ## 变体只写差异
 
 领取后先查本支输入、采样器、常量偏移和写出条件，再对照以下本地材料。没有候选就按原稿写。
 
-- `bindings.hlsl` 按真实槽位生成声明。布局不明的块保留原声明；复查未映射字段、矩阵方向、动态下标和位转换。`assist.json` 标出重复标量组及部分向量写法，先核对相依关系、精度和非对称分量。
+- `bindings.hlsl` 按真实槽位生成声明。布局不明的块保留原声明；复查未映射字段、矩阵方向、动态下标和位转换。
 - `reuse.json` 只列能重新定位引文的函数段。索引从 1 起，核对当前输入、调用点、所需结构体和 `dependencies` 后才能选用。多个重载可同属一段。不要改这个文件。
 - `changes.json` 是相近基础稿中**未通过匹配**的函数，仅供对照。先查 `changedBindings` 和 `inspect`；`near` 是大致范围，`changedRanges` 指变动区间序号，`checkLine` 指需核对的依赖行。按目标源码修订 `reference`，重新选取目标引文，不可用 `reuse` 导入。入口、资源和实际分支必须按本支编写。
 
@@ -35,11 +65,11 @@ python -B -X utf8 $reader check --work $work --worker A --job E48-ps
   {"title":"资源声明","bindings":true},
   {"reuse":1},
   {"title":"投影偏移","code":"precise float2 Offset(float2 v, float w) { return v * w; }",
-   "raw":[[383,384]],"named":[[417,418]]}
+   "raw":"383-384","named":"417-418"}
 ]
 ```
 
-`bindings` 只适用于检查后可原样采用的声明；需要调整时改写为 `code`。自行编写的段给出目标原稿区间；有命名版时同时给它的区间。行号从 1 起，含两端。`check` 按顺序拼接，自动生成段行号、确切引文和下面两个文件，拒绝缺失依赖或冲突稿件。不要混用两种写法。没有工作队列的旧目录继续用双文件写法。
+`bindings` 只适用于检查后可原样采用的声明；需要调整时改写为 `code`。自行编写的段给出目标原稿区间；有命名版时同时给它的区间。`parts.json` 中可写 `"raw":"12,18-20"`，等价于 `"raw":[[12,12],[18,20]]`，`named` 同理。行号从 1 起，含两端；只选支持本段的区间，不能整份照搬切片索引。`check` 按顺序拼接，自动生成段行号、确切引文和下面两个文件，拒绝缺失依赖或冲突稿件。不要混用两种写法。没有工作队列的旧目录继续用双文件写法。
 
 ## 直接写 HLSL 和核对记录
 
