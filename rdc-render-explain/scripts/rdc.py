@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import base64
+import colorsys
 from copy import copy
 from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +21,8 @@ import zlib
 from collections import Counter, deque
 from pathlib import Path
 
-from changes import UnsupportedComparison, change_masks, prefetch_planes, preview_surface
+from changes import (UnsupportedComparison, change_masks, mask_record, prefetch_planes,
+                     preview_channels, preview_record, preview_surface, tag_depth)
 from collect import auto_trace_name, supplement
 from constant_reads import collect_constants, merge_constants
 from contributions import check_boundaries, follow
@@ -41,7 +43,7 @@ from sources import complete_sources, local_receipts, merge_details, report_bran
 from study import (Study, apply_study, confirm_operations, fill_operations, fill_study_facts,
                    inventory, locate, preview_hints, same_inputs,
                    series_notes, sheet, study_rows, study_scope, write_text)
-from texture_exports import MemoryPreview, cached_preview, export_textures, temporary_preview
+from texture_exports import MemoryPreview, cached_preview, export_textures, preview_pairs, temporary_preview
 from upstream import needs_detail, walk
 
 
@@ -86,31 +88,24 @@ def trace_files(paths, stamp):
     return result
 
 
+PICTURE_CHANNELS = ("rgb", "alpha", "stencil")
+
+
 def _dedup_spec(spec):
     """Deduplicate identical embedded image/mask URLs into a single-file texture pool."""
     images = spec.get("images") or {}
     masks = spec.get("masks") or []
-    counts = Counter()
-    for pic in images.values():
-        for ch in ("rgb", "alpha"):
-            val = pic.get(ch)
-            if isinstance(val, str):
-                counts[val] += 1
-    for m in masks:
-        if isinstance(m, str):
-            counts[m] += 1
-    if not any(c > 1 for c in counts.values()):
+    urls = [pic[ch] for pic in images.values() for ch in PICTURE_CHANNELS if isinstance(pic.get(ch), str)]
+    urls.extend(m for m in masks if isinstance(m, str))
+    pool = {url: i for i, url in enumerate(dict.fromkeys(urls))}
+    if len(pool) == len(urls):
         return spec, None
-    pool = {}
-    new_images = {}
-    for k, pic in images.items():
-        copy = dict(pic)
-        for ch in ("rgb", "alpha"):
-            val = copy.get(ch)
-            if isinstance(val, str):
-                copy[ch] = pool.setdefault(val, len(pool))
-        new_images[k] = copy
-    new_masks = [pool.setdefault(m, len(pool)) if isinstance(m, str) else m for m in masks]
+    new_images = {k: dict(pic) for k, pic in images.items()}
+    for pic in new_images.values():
+        for ch in PICTURE_CHANNELS:
+            if isinstance(pic.get(ch), str):
+                pic[ch] = pool[pic[ch]]
+    new_masks = [pool.get(m, m) for m in masks]
     return dict(spec, images=new_images, masks=new_masks), list(pool)
 
 
@@ -396,29 +391,58 @@ def uint_image(path, info):
     return Image.merge("RGB", [*planes, *([zero] * (3 - channels))])
 
 
+def _stencil_palette():
+    # Index is the stencil byte, not a draw-local rank. Keep orange for change overlays.
+    colors = [22, 28, 38]
+    for value in range(1, 256):
+        hue = ((value * 0.61803398875) % 1 * 0.83 + 0.14) % 1
+        rgb = colorsys.hsv_to_rgb(hue, 0.64 + 0.12 * (value % 2), 0.97 - 0.12 * (value % 3))
+        colors.extend(round(255 * v) for v in rgb)
+    return bytes(colors)
+
+
+STENCIL_PALETTE = _stencil_palette()
+# Lift small reversed-Z values with the same curve on both sides of the draw.
+DEPTH_GRAY = [round(255 * (v / 255) ** 0.25) for v in range(256)]
+
+
 def pack_picture(image, info, eid, rid, thumb=None, *, image_format="png"):
     from PIL import Image
 
     if image.size != (info["width"], info["height"]):
         raise ValueError(f"{rid}: preview and base mip dimensions differ")
-    # Split before resizing or drawing: premultiplied alpha would destroy RGB at A=0.
-    rgb = image if image.mode == "RGB" and not thumb else image.convert("RGB")
-    alpha = image.getchannel("A") if "A" in image.getbands() else None
     pic = dict(eid=eid, rid=rid, width=image.width, height=image.height,
                fmt=info["format"], ms=info.get("ms_samples", 1))
+    depth = info.get("depthView")
+    if depth:
+        plane = image.getchannel("R") if "R" in image.getbands() else image.convert("L")
+        rgb = plane.point(DEPTH_GRAY)
+    else:
+        # Split before scaling: premultiplied alpha would destroy RGB at A=0.
+        rgb = image if image.mode == "RGB" and not thumb else image.convert("RGB")
     if thumb and max(image.size) > thumb:
-        rgb.thumbnail((thumb, thumb), Image.Resampling.LANCZOS)
-        if alpha is not None:
-            lo, hi = alpha.getextrema()
-            alpha = Image.new("L", (1, 1), lo) if lo == hi else alpha.resize(rgb.size, Image.Resampling.LANCZOS)
+        rgb.thumbnail((thumb, thumb), Image.Resampling.NEAREST if depth else Image.Resampling.LANCZOS)
         pic.update(previewWidth=rgb.width, previewHeight=rgb.height)
-    elif alpha is not None:
+    pic.update(rgb=encoded(rgb, fmt="png" if depth else image_format), alpha=None)
+    if depth:
+        pic["depthGray"] = True
+        if depth == "DS" and "G" in image.getbands():
+            indices = image.getchannel("G")
+            if indices.size != rgb.size:
+                indices = indices.resize(rgb.size, Image.Resampling.NEAREST)
+            colors = {str(v): "#" + STENCIL_PALETTE[v*3:v*3+3].hex()
+                      for v, count in enumerate(indices.histogram()) if count}
+            indices.putpalette(STENCIL_PALETTE)
+            pic.update(stencil=encoded(indices), stencilValues=colors)
+    elif "A" in image.getbands():
+        alpha = image.getchannel("A")
         lo, hi = alpha.getextrema()
         if lo == hi:
             alpha = Image.new("L", (1, 1), lo)
-    rgb_url = encoded(rgb, fmt=image_format) if image_format != "png" else encoded(rgb)
-    alpha_url = encoded(alpha, fmt=image_format) if alpha is not None else None
-    return dict(pic, rgb=rgb_url, alpha=alpha_url)
+        elif alpha.size != rgb.size:
+            alpha = alpha.resize(rgb.size, Image.Resampling.LANCZOS)
+        pic["alpha"] = encoded(alpha, fmt=image_format)
+    return pic
 
 
 def _source_ext(info):
@@ -488,7 +512,9 @@ def open_source(path, info):
 
 
 def encode_source(path, info, event, rid, thumb, image_format, shared_png):
-    with open_source(path, info) as im:
+    from PIL import Image
+
+    with path if isinstance(path, Image.Image) else open_source(path, info) as im:
         if shared_png is not None:
             tmp = shared_png.with_name(f".tmp-{event}-{secrets.token_hex(4)}.png")
             try:
@@ -508,7 +534,7 @@ def picture_key(eid, rid, info, thumb, image_format):
 
     if thumb and max(info["width"], info["height"]) <= thumb:
         thumb = None
-    key = [1, pillow, eid, rid, info["format"], info["width"], info["height"],
+    key = [info.get("depthView", 1), pillow, eid, rid, info["format"], info["width"], info["height"],
            info.get("depth", 1), info.get("ms_samples", 1), thumb]
     if image_format != "png":
         key.append(image_format)
@@ -601,24 +627,11 @@ def comparison_key(previous, eid, rid, info):
     return [2, pillow, previous, eid, rid, info["format"], info["width"], info["height"], info.get("ms_samples", 1)]
 
 
-async def comparison(query, directory, eid, rid, info, previous, dds, masks, cache, *, keep_code=None, recent=None):
-    key = comparison_key(previous, eid, rid, info)
-    record = cache.get("change_masks", key) if cache else None
-    if cache and record is None:
-        record = cache.get("change_masks", [1, *key[1:]])  # Legacy LA masks need no replay.
-    if record is None:
-        pic = dict(eid=eid, rid=rid, width=info["width"], height=info["height"],
-                   fmt=info["format"], ms=info.get("ms_samples", 1))
-        local, planes = {}, {}
-        async for channel, count, url in change_masks(query, directory, pic, previous, sources=dds,
-                                                       encode=encoded, keep_code=keep_code, recent=recent):
-            planes[channel] = [local.setdefault(url, len(local)) if url else -1, count]
-        record = dict(planes=planes, masks=list(local))
-        if cache:
-            cache.put("change_masks", key, record)
+def register_masks(record, masks):
     # A cached mask's ordinal belongs to this comparison, not to a previous report.
     slots = [masks.setdefault(url, len(masks)) for url in record["masks"]]
-    return dict(planes={ch: [slots[i] if i >= 0 else -1, count] for ch, (i, count) in record["planes"].items()})
+    planes = {ch: [slots[i] if i >= 0 else -1, count] for ch, (i, count) in record["planes"].items()}
+    return dict(planes=planes, **{k: record[k] for k in ("basis", "transition") if k in record})
 
 
 _SAFE_SLUG = re.compile(r"[^A-Za-z0-9_-]+")
@@ -826,7 +839,7 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                  cache=None, stream=False, image_format="png", include_mesh=False,
                  constant_samples=None, read_constants=False, checked_constants=None,
                  media_mode="full", cache_dir=None, source_options=None, phase=None, study=None, all_deltas=False,
-                 series=None, operations=None):
+                 series=None, operations=None, preview_eids=()):
     if media_mode not in ("full", "shared", "none"):
         raise ValueError(f"Unsupported media mode: {media_mode!r}")
     events = {n["eid"] for n in spec["nodes"]}
@@ -867,6 +880,9 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     masks, infos, dds, changes = {}, {}, {}, {}
     recent = {}
     hints, early, streamed = {}, {}, {}
+    recent_previews, native_keys = {}, {}
+    depth_targets = set()
+
     traces = {} if traces is None else dict(traces)
     covered_ranges = _merge_ranges(raw_ranges)
 
@@ -888,7 +904,7 @@ async def _build(query, spec, output, selection, index, programs, details, trace
     async def schedule(path, info, event, rid, thumb, key, shared_png=None):
         nonlocal executor, defer_images
         pictures[key] = None
-        if media_mode == "none" and cache and not isinstance(path, MemoryPreview) and path.suffix in (".png", ".tga"):
+        if media_mode == "none" and cache and isinstance(path, Path) and path.suffix in (".png", ".tga"):
             # Only identical encoded source bytes prove reuse, not a matching DDS.
             fmt = path.suffix[1:].upper()
             blocks = cache.preview_identity(event, rid, fmt)
@@ -904,20 +920,60 @@ async def _build(query, spec, output, selection, index, programs, details, trace
             workers = 1 if batching else min(4, os.cpu_count() or 2)
             executor = stack.enter_context(ThreadPoolExecutor(max_workers=workers))
             defer_images = batching and study is not None and cache is not None and cache.db is not None
-        if len(encode_tasks) >= 8:
+        if len(encode_tasks) >= (2 if not isinstance(path, (Path, MemoryPreview)) else 8):
             await finish_image()
         task = executor.submit(encode_source, path, info, event, rid, thumb, image_format, shared_png)
         encode_tasks.append((key, task))
 
-    async def prefetch(eid, previous, rids):
-        needed = []
+    def missing_picture_key(event, rid, info, thumb):
+        key = tuple(picture_key(event, rid, info, thumb, image_format))
+        if key not in pictures and not warm_preview(cache, key, event, rid, info):
+            return key
+
+    async def prefetch(eid, previous, rids, *, batch=True):
+        """Resolve each pair once: cache, memory comparison, or deferred native read."""
+        pending, needed = {}, []
+        memory = None
         for rid in dict.fromkeys(rids):
-            if (f"{previous}/{rid}", f"{eid}/{rid}") in changes or infos[rid].get("ms_samples", 1) > 1:
+            pair = f"{previous}/{rid}", f"{eid}/{rid}"
+            if pair in changes or pair in native_keys:
                 continue
-            key = comparison_key(previous, eid, rid, infos[rid])
-            if cache and (cache.contains("change_masks", key) or cache.contains("change_masks", [1, *key[1:]])):
+            info = infos[rid]
+            if rid in depth_targets:
+                tag_depth(info)
+            key = comparison_key(previous, eid, rid, info)
+            channels = preview_channels(info) if eid in preview_eids else None
+            preview_key = [*key, info.get("depthView")] if channels else None
+            record = cache.get_masks(key, preview_key) if cache else None
+            if record is not None:
+                changes[pair] = register_masks(record, masks)
                 continue
-            needed.append(rid)
+            if channels and memory is None:
+                memory = await supports(query, "export_textures", "export_textures_memory_v1")
+            if channels and memory:
+                pending[rid] = pair, preview_key, channels
+            else:
+                native_keys[pair] = key
+                if info.get("ms_samples", 1) <= 1:
+                    needed.append(rid)
+
+        async for rid, left, right in preview_pairs(query, previous, eid, pending, infos, recent_previews):
+            info = infos[rid]
+            pair, key, channels = pending[rid]
+            a, b = open_source(left, info), open_source(right, info)
+            record = preview_record(a, b, channels, encoded, stencil=info.get("depthView") == "DS")
+            if cache:
+                cache.put("preview_masks", key, record)
+            changes[pair] = register_masks(record, masks)
+            hint = hints.get(eid, {}).get(rid)
+            for event, image in ((previous, a), (eid, b)):
+                if hint and (event == eid or hint[0]) and (key := missing_picture_key(event, rid, info, hint[1])):
+                    await schedule(image, info, event, rid, hint[1], key)
+                else:
+                    image.close()
+
+        if not batch or not needed:
+            return
         jobs = {}
 
         async def previews(event):
@@ -929,38 +985,47 @@ async def _build(query, spec, output, selection, index, programs, details, trace
                 if event == previous and not (pair and rid in needed):
                     continue
                 info = infos.get(rid) or binding
+                if info and rid in depth_targets:
+                    tag_depth(info)
                 if (not info or (event, rid) in early or (event, rid) in streamed or _source_ext(info) == "dds"
                         or rid in needed and preview_code(info) or cached_preview(cache, event, rid)):
                     continue
-                if thumb and max(info["width"], info["height"]) <= thumb:
-                    thumb = None
-                key = picture_key(event, rid, info, thumb, image_format)
-                if warm_preview(cache, key, event, rid, info):
+                key = missing_picture_key(event, rid, info, thumb)
+                if not key:
                     continue
-                jobs[event, rid] = (info, thumb, key)
+                jobs[event, rid] = info, thumb, key
                 files.append((rid, MemoryPreview(info) if memory else
                               scratch / f"preview-{event}-{secrets.token_hex(6)}.tga"))
             return files
 
-        async def consume(event, rid, stream):
+        async def consume(event, rid, source):
             info, thumb, key = jobs[event, rid]
-            streamed[event, rid] = tuple(key)
-            await schedule(stream, info, event, rid, thumb, tuple(key))
+            if isinstance(source, MemoryPreview):
+                streamed[event, rid] = key
+            else:
+                early[event, rid] = source
+            await schedule(source, info, event, rid, thumb, key)
 
         saved = await prefetch_planes(query, scratch, previous, eid, needed, dds, recent,
                                       previews=previews if hints.get(eid) else None, on_stream=consume)
         for event, rid, path in saved:
-            info, thumb, key = jobs[event, rid]
-            early[event, rid] = path
-            await schedule(path, info, event, rid, thumb, tuple(key))
+            await consume(event, rid, path)
 
     async def compare(eid, rid, previous, info):
         pair = f"{previous}/{rid}", f"{eid}/{rid}"
-        if pair in changes:
-            return changes[pair]
-        code = preview_code(info) if media_mode != "full" else None
-        changes[pair] = await comparison(query, scratch, eid, rid, info, previous, dds, masks, cache,
-                                         keep_code=code, recent=recent)
+        if pair not in changes and pair not in native_keys:
+            await prefetch(eid, previous, [rid], batch=False)
+        if pair not in changes:
+            key = native_keys.pop(pair)
+            pic = dict(eid=eid, rid=rid, width=info["width"], height=info["height"],
+                       fmt=info["format"], ms=info.get("ms_samples", 1))
+            code = preview_code(info) if media_mode != "full" else None
+            items = change_masks(query, scratch, pic, previous, sources=dds, encode=encoded,
+                                 keep_code=code, recent=recent)
+            record = mask_record([item async for item in items])
+            if cache:
+                cache.put("change_masks", key, record)
+            changes[pair] = register_masks(record, masks)
         return changes[pair]
 
     if constant_samples is None:
@@ -975,7 +1040,8 @@ async def _build(query, spec, output, selection, index, programs, details, trace
             if not study:
                 for row in active:
                     _check_anchor(anchors[row["eid"]], row, programs, constant_samples, checked_constants, selection, spec)
-            if study and media_mode == "none":
+            depth_targets.update(r["bound"]["depth"] for r in active if (r.get("bound") or {}).get("depth"))
+            if (study or preview_eids) and media_mode == "none":
                 hints.update(preview_hints(active))
             await supplement(query, active, anchors, traces, spec, programs, rows, covered_ranges,
                              selection, infos, masks, compare, prefetch=prefetch, study=study, all_deltas=all_deltas)
@@ -1022,6 +1088,10 @@ async def _build(query, spec, output, selection, index, programs, details, trace
 
     all_rids = [v["rid"] for n in spec["nodes"] for v in n.get("views", [])]
     infos.update(await _batch_texture_infos(query, [r for r in all_rids if r not in infos]))
+    depth_targets.update(b["depth"] for n in spec["nodes"] for op in n.get("ops", ())
+                         if (b := op.get("bound")) and b.get("depth"))
+    for rid in depth_targets.intersection(infos):
+        tag_depth(infos[rid])
     selected = None
     if selection:
         info = infos[selection["rid"]]
@@ -1153,7 +1223,7 @@ async def _build(query, spec, output, selection, index, programs, details, trace
         # previews even for formats that cannot be converted directly from DDS.
         if not selection:
             for (before, after), change in changes.items():
-                if (change and before in sizes and after in sizes and sizes[before] == sizes[after]
+                if (change and not change.get("basis") and before in sizes and after in sizes and sizes[before] == sizes[after]
                         and change["planes"] and not any(n for _, n in change["planes"].values())):
                     aliases[after] = aliases.get(before, before)
         planned = [item for item in planned if item[2] not in aliases]
@@ -1377,6 +1447,9 @@ async def first_look(query, rows, stamp, directory, cache, flip_y):
                     reason = f"{label}需要指定图层或采样位置，速览只显示绑定。"
                     raise FusionError(reason)
                 reason = f"{label}未能导出图像，可查看本次绑定。"
+                if rid == (node["ops"][0].get("bound") or {}).get("depth"):
+                    info = dict(info)
+                    tag_depth(info)
                 key = f"{eid}/{rid}"
                 images[key] = await picture(query, eid, rid, Path(tmp), i, for_marking=False,
                                             info=info, cache=cache, image_format="webp", archive=False)
@@ -1514,6 +1587,11 @@ def combine_studies(studies, generation):
     return joined
 
 
+def diff_basis(spec):
+    return Counter(v["change"].get("basis", "native")
+                   for n in spec["nodes"] for v in n.get("views", ()) if v.get("change"))
+
+
 async def prepare_study(args, path, out, stamp, phase):
     targets = matching(args.points, stamp)["traces"] if args.points else None
     if args.points and (not isinstance(targets, dict) or not targets):
@@ -1552,7 +1630,7 @@ async def prepare_study(args, path, out, stamp, phase):
         write_text(out.with_suffix(".draft.json"), json.dumps(draft, ensure_ascii=False, indent=2))
         phase("bindings")
     data = dict(schema="rdc-study/1", capture=stamp, actions=rows, index=index, flipOutputs=args.flip_y,
-                replayGeneration=args.cache.generation,
+                replayGeneration=args.cache.generation, diffMode=getattr(args, "diff", "preview"),
                 comparisons=study.views, pixels=study.receipts, descriptors=study.descriptors, shaders=[])
     batch = nullcontext()
     if (args.ruri or args.targets or os.environ.get("RURI_SHADER_DECOMPILER") or getattr(args, "metadata", None)
@@ -1576,6 +1654,7 @@ async def prepare_study(args, path, out, stamp, phase):
         async with connect(path, args.window_id, cache=args.cache) as query:
             await build(query, spec, out, None, index, programs, rows, cache=args.cache, image_format="webp",
                         media_mode="none", study=study, all_deltas=True, phase=phase,
+                        preview_eids={r["eid"] for r in rows} if data["diffMode"] == "preview" else (),
                         include_mesh=not getattr(args, "no_mesh", True),
                         constant_samples=data.setdefault("constantSamples", {}),
                         read_constants=not getattr(args, "no_constants", False),
@@ -1586,7 +1665,7 @@ async def prepare_study(args, path, out, stamp, phase):
         data.update(raw)
         if "readingPlan" in raw:
             phase("reading_wait")
-    status = dict(events=len(rows), images=len(spec["images"]), shaders=len(data["shaders"]),
+    status = dict(events=len(rows), images=len(spec["images"]), shaders=len(data["shaders"]), diff_basis=diff_basis(spec),
                   points=sum(len(t["samples"]) for t in data["pixels"].values()),
                   shared_inputs=sum("sourceEid" in i for i in spec["images"].values()),
                   query_budget=spec["sourceCompletion"]["query_budget"], quality=spec["quality"])
@@ -1690,6 +1769,7 @@ async def generate(args, path, out, stamp, report, quick, started):
     programs = {}
     traces = {}
     source_options = None
+    preview_eids = set()
     prepared = getattr(args, "study", None)
     if isinstance(prepared, Path):
         prepared = [prepared]
@@ -1713,6 +1793,8 @@ async def generate(args, path, out, stamp, report, quick, started):
             bundle = combine_studies(studies, args.cache.generation)
             index = bundle["index"]
             for file, data in studies:
+                if data.get("diffMode") == "preview":
+                    preview_eids.update(r["eid"] for r in data["actions"])
                 programs.update(programs_from(file, data))
             share_programs(programs, bundle["actions"])
             added = apply_study(spec, bundle, programs)
@@ -1818,10 +1900,17 @@ async def generate(args, path, out, stamp, report, quick, started):
                 img_fmt = "png" if spec["mode"] == "mark" else getattr(args, "image_format", "png")
                 inc_mesh = spec["mode"] != "mark" and not getattr(args, "no_mesh", True)
                 media_mode = "full" if spec["mode"] == "mark" else getattr(args, "media", "full")
+                mode = getattr(args, "diff", None)
+                if (not mode and not prepared and getattr(args, "auto_io", False) and media_mode == "none"
+                        and not any(v.get("isolate") for n in spec["nodes"] for v in n.get("views", ()))):
+                    mode = "preview"
+                if mode:
+                    preview_eids = {n["eid"] for n in spec["nodes"]} if mode == "preview" else set()
                 cache_dir = getattr(args, "cache_dir", None)
                 content = await build(query, spec, out, selection, index, programs, details, traces,
                                       cache=args.cache, stream=True, image_format=img_fmt, include_mesh=inc_mesh,
                                       media_mode=media_mode, cache_dir=cache_dir, source_options=source_options,
+                                      preview_eids=preview_eids,
                                       constant_samples=constant_samples, checked_constants=checked_constants,
                                       read_constants=getattr(args, "read_constants", False),
                                       phase=phase, all_deltas=bool(prepared), series=series, operations=operations)
@@ -1830,7 +1919,7 @@ async def generate(args, path, out, stamp, report, quick, started):
                 status = {"stages": len(spec["nodes"]), "images": len(spec["images"]),
                           "meshes": sum(bool(n.get("mesh")) for n in spec["nodes"]),
                           "reused_unwritten": reused_unwritten,
-                          "media_mode": media_mode,
+                          "media_mode": media_mode, "diff_basis": diff_basis(spec),
                           "coverage": spec.get("coverage"), "excerpts": excerpts["reading"],
                           "omitted_assembly": original_count - excerpts.total(), "omitted_source": excerpts["source"]}
                 if any("checks" in n for n in spec["nodes"]):
@@ -1998,6 +2087,8 @@ def cli():
                         help="Keep all differences; skip mask-guided histories. Unmeasured outputs still get fallback probes")
     study.add_argument("--no-constants", action="store_true", help="Skip sampling statically referenced HLSL constants")
     study.add_argument("--flip-y", action="store_true")
+    study.add_argument("--diff", choices=("preview", "native"), default="preview",
+                       help="Compare full-size in-memory previews before compression, or native attachment values")
     study.add_argument("--progress", action="store_true", help="Announce evidence files on stderr as soon as they are readable")
     study.add_argument("--max-queries", type=int, default=256, help="Budget for uncached local evidence reads")
     for cmd in (program, study):
@@ -2019,6 +2110,8 @@ def cli():
     for cmd in (program, study, report):
         cmd.add_argument("--shader-cache-dir", type=Path, help="Override --cache-dir for shader readings only")
     report.add_argument("recipe", type=Path)
+    report.add_argument("--diff", choices=("preview", "native"),
+                        help="Override study comparison mode; use native for exact differences")
     report.add_argument("--study", type=Path, action="append",
                         help="Use a completed study; repeat for disjoint selections. Implies --auto-io and region facts")
     report.add_argument("--reading-dir", type=Path, help="Use separately prepared readings for --study or --shaders")

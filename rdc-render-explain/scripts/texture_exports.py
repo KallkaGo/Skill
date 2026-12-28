@@ -8,6 +8,12 @@ from fusion import FusionError, StaleEvidence, replay_epoch, supports, unwrap
 
 
 MAX_ITEMS = 8  # Fusion export_textures_v1
+PREVIEW_LIMIT = 96 * 1024 * 1024  # Per batch and separately for adjacent-action reuse.
+
+
+def _tga_limit(info):
+    # RenderDoc emits an 18-byte header and at most one RLE tag per pixel.
+    return 18 + 5 * info["width"] * info["height"]
 
 
 class MemoryPreview(io.BytesIO):
@@ -17,8 +23,7 @@ class MemoryPreview(io.BytesIO):
     def __init__(self, info, data=b""):
         super().__init__(data)
         self.token = secrets.token_hex(16)
-        # RenderDoc emits an 18-byte header and at most one RLE tag per pixel.
-        self.limit = 18 + 5 * info["width"] * info["height"]
+        self.limit = _tga_limit(info)
 
     def listen(self, stack):
         import _winapi
@@ -67,7 +72,48 @@ async def temporary_preview(query, eid, rid, path, info):
     return path.with_suffix("." + fmt.lower())
 
 
-async def _batch(query, eid, files, cache):
+def _preview_batches(rids, infos):
+    batch, size = [], 0
+    for rid in rids:
+        estimate = _tga_limit(infos[rid])
+        if batch and (len(batch) == MAX_ITEMS or size + estimate > PREVIEW_LIMIT):
+            yield batch
+            batch, size = [], 0
+        batch.append(rid)
+        size += estimate
+    if batch:
+        yield batch
+
+
+async def preview_pairs(query, previous, eid, rids, infos, recent):
+    """Stream full-size comparisons. Reuse only the immediately preceding snapshot."""
+    if not rids:
+        return
+    for key in list(recent):
+        if key[0] not in (previous, eid):
+            del recent[key]
+    retained = sum(map(len, recent.values()))
+    for batch in _preview_batches(rids, infos):
+        before, after = {}, {}
+        for event, target in ((previous, before), (eid, after)):
+            files = []
+            for rid in batch:
+                data = recent.pop((event, rid), None) if event == previous else None
+                target[rid] = MemoryPreview(infos[rid], data or b"")
+                if data is None:
+                    files.append((rid, target[rid]))
+                else:
+                    retained -= len(data)
+            await export_textures(query, event, files, comparison=True)
+        for rid, stream in after.items():
+            length = stream.getbuffer().nbytes
+            if retained + length <= PREVIEW_LIMIT:
+                recent[eid, rid] = stream.getvalue()
+                retained += length
+            yield rid, before[rid], stream
+
+
+async def _batch(query, eid, files, cache, comparison):
     items = [dict(resource_id=rid, format="TGA", preview_id=path.token) if isinstance(path, MemoryPreview)
              else dict(resource_id=rid, format=path.suffix[1:].upper(), output_path=str(path.absolute()))
              for rid, path in files]
@@ -77,7 +123,8 @@ async def _batch(query, eid, files, cache):
             for _, path in files:
                 if isinstance(path, MemoryPreview):
                     readers.append(path.listen(stack))
-            reply = await query("export_textures", event_id=eid, items=items)
+            budget = {"_comparison": True} if cache and comparison else {}
+            reply = await query("export_textures", event_id=eid, items=items, **budget)
             if readers:
                 # SaveTexture has already closed every writer before replying.
                 await asyncio.wait_for(asyncio.gather(*readers), timeout=5)
@@ -106,11 +153,11 @@ async def _batch(query, eid, files, cache):
         elif (not isinstance(row.get("path"), str) or path.is_symlink() or not path.is_file()
               or not path.stat().st_size or not path.samefile(row["path"])):
             raise FusionError(f"E{eid}: wrong texture in batch for {rid}")
-    if cache:
-        cache.save_textures(eid, [item for item in items if "output_path" in item])
+    if cache and (outputs := [item for item in items if "output_path" in item]):
+        cache.save_textures(eid, outputs)
 
 
-async def export_textures(query, eid, files, *, batches_only=False, on_stream=None):
+async def export_textures(query, eid, files, *, batches_only=False, on_stream=None, comparison=False):
     """Deliver each validated batch before opening another set of preview pipes."""
     cache = getattr(query, "cache", None)
     pending, singles, batched = [], [], []
@@ -129,7 +176,7 @@ async def export_textures(query, eid, files, *, batches_only=False, on_stream=No
             if len(chunk) == 1 and chunk[0][1].suffix != ".tga":
                 singles.extend(chunk)
             else:
-                await _batch(query, eid, chunk, cache)
+                await _batch(query, eid, chunk, cache, comparison)
                 for rid, target in chunk:
                     if on_stream and isinstance(target, MemoryPreview):
                         await on_stream(eid, rid, target)

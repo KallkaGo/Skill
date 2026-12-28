@@ -151,6 +151,8 @@ function viewStrip(views){
     row.append(title,strip,arrows);list.append(row);
   });
 }
+const depthHint=ch=>ch==="G"?"同色表示相同模板值":"灰度表示深度，不是线性距离";
+const colorHints={RGB:"合成颜色",R:"仅显示红色",G:"仅显示绿色",B:"仅显示蓝色",A:"透明度 · 黑为透明，白为不透明"};
 function selectView(v,keepTools=false) {
   if(view)drafts.set(view,{strokes,channel});
   revision++;drawing=null;view=v;if(!v)return;
@@ -180,7 +182,6 @@ function selectView(v,keepTools=false) {
   $("delta").hidden=$("highlightMode").hidden=!v.change;
   $("meshMode").hidden=!hasMesh;
   $("changeMode").hidden=!v.change&&!hasMesh;
-  $("gain").hidden=!(v.gain>1);
   $("gain").title="仅改变预览亮度，点击切换到原始显示";
   pressed($("gain"),v.gain>1);
   const w=picture.previewWidth||picture.width,h=picture.previewHeight||picture.height;
@@ -202,15 +203,21 @@ function selectView(v,keepTools=false) {
   $("toggleMark").disabled=picture.ms>1;
   $("compare").hidden=!v.previous;
   $("channels").replaceChildren();
-  for(const ch of ["RGB","R","G","B","A"]){
-    const depth=effectFocus.isDepth(node,v);
-    if(depth&&["B","A"].includes(ch))continue;
-    const b=btn(effectFocus.label(node,v,ch),()=>{channel=ch;refresh()});b.dataset.channel=ch;
-    b.title=depth?b.textContent+" · "+ch:{RGB:"合成颜色",R:"仅显示红色",G:"仅显示绿色",B:"仅显示蓝色",A:"透明度 · 黑为透明，白为不透明"}[ch];
-    b.disabled=ch!=="RGB"&&!components.includes(ch)||ch==="A"&&(!picture.alpha||v.previous&&!images[v.previous].alpha)
+  const depth=effectFocus.isDepth(node,v),gray=!!picture.depthGray;
+  const choices=gray?(picture.stencil?["R","G"]:["R"]):depth?["RGB","R","G"]:Object.keys(colorHints);
+  $("channels").classList.toggle("depthView",gray);
+  if(!choices.includes(channel))channel=choices[0];
+  for(const ch of choices){
+    const b=btn(effectFocus.label(node,v,ch),()=>{
+      channel=ch;
+      if(gray&&lookMode!=="mesh")lookMode="all";
+      refresh();
+    });b.dataset.channel=ch;
+    b.title=gray?depthHint(ch):depth?b.textContent+" · "+ch:colorHints[ch];
+    b.disabled=!gray&&ch!=="RGB"&&!components.includes(ch)||ch==="A"&&(!picture.alpha||v.previous&&!images[v.previous].alpha)
       ||!!v.change&&!v.change.planes[ch];
     if(b.disabled)b.title="纹理或当前导出不提供此通道";
-    if(b.disabled&&channel===ch)channel="RGB";
+    if(b.disabled&&channel===ch)channel=choices[0];
     $("channels").append(b);
   }
   $("coords").textContent="";$("slider").value=500;refresh();
@@ -223,7 +230,8 @@ async function paint(target,pic,ch,rev) {
   const change=!comparing&&target.id==="base"&&view.change;
   const delta=lookMode==="delta"&&change, highlight=lookMode==="highlight"&&change;
   const index=delta||highlight?change.planes[ch][0]:-1;
-  const [img,matte]=await Promise.all([loadImage(!highlight&&ch==="A"?pic.alpha:pic.rgb),index<0?null:loadImage(data.masks[index])]);
+  const stencil=effectFocus.stencil(pic,ch);
+  const [img,matte]=await Promise.all([loadImage(stencil||(!highlight&&ch==="A"?pic.alpha:pic.rgb)),index<0?null:loadImage(data.masks[index])]);
   if(revision!==rev)return;
   if(matte&&(matte.naturalWidth!==target.width||matte.naturalHeight!==target.height))throw Error("变化图尺寸不匹配");
   const ctx=target.getContext("2d");
@@ -241,7 +249,8 @@ async function paint(target,pic,ch,rev) {
     ctx.globalCompositeOperation="destination-over";
     ctx.globalAlpha=.42;
   }
-  if(view.gain&&$("gain").classList.contains("on")&&ch!=="A")ctx.filter="brightness("+view.gain+")";
+  if(stencil)ctx.imageSmoothingEnabled=false;
+  if(!stencil&&view.gain&&$("gain").classList.contains("on")&&ch!=="A")ctx.filter="brightness("+view.gain+")";
   ctx.drawImage(img,0,0,target.width,target.height);
   ctx.filter="none";
   if(highlight){
@@ -250,7 +259,7 @@ async function paint(target,pic,ch,rev) {
   }
   // RGB and alpha are separate opaque images. Mask in the compositor so a
   // sandboxed viewer never needs permission to read pixels back from canvas.
-  const mask={R:"#ff0000",G:"#00ff00",B:"#0000ff"}[ch];
+  const mask=!pic.depthGray&&{R:"#ff0000",G:"#00ff00",B:"#0000ff"}[ch];
   if(mask){
     ctx.globalCompositeOperation="multiply";ctx.fillStyle=mask;
     ctx.fillRect(0,0,target.width,target.height);
@@ -270,10 +279,15 @@ function refresh() {
   if(mesh)marking=false;
   for(const b of $("channels").children)pressed(b,b.dataset.channel===channel);
   $("channels").hidden=mesh;
+  const legend=$("stencilLegend");
+  legend.hidden=mesh||!effectFocus.stencil(picture,channel);
+  if(!legend.hidden)effectFocus.legend(legend,view,highlight);
+  $("gain").hidden=!(view.gain>1)||!legend.hidden;
   $("gain").textContent="预览亮度 ×"+($("gain").classList.contains("on")?view.gain:1);
   const claim=viewEvidence(node,view);
   $("meaning").title=ioDetail(node,view.rid,claim);
-  $("meaning").textContent=[node.materials?.[view.rid],!delta&&!highlight&&!view.unwritten&&claim&&ioFact(claim),view.comparisonNote,view.channels?.[channel]].filter(Boolean).join(" · ");
+  const fact=picture.depthGray?depthHint(channel):claim&&ioFact(claim);
+  $("meaning").textContent=[node.materials?.[view.rid],!delta&&!highlight&&!view.unwritten&&fact,view.comparisonNote,view.channels?.[channel]].filter(Boolean).join(" · ");
   pressed($("delta"),delta);pressed($("highlightMode"),highlight);
   pressed($("meshMode"),mesh);pressed($("cumulative"),!delta&&!highlight&&!mesh);
   $("stage").classList.toggle("isolated",delta);
@@ -282,8 +296,10 @@ function refresh() {
   $("meshCanvas").hidden=$("meshCaption").hidden=!mesh;
   $("noChange").hidden=!(delta||highlight)||marking||!!view.change.planes[channel][1];
   if(delta||highlight){
+    const text=effectFocus.changeText(view);
+    $("noChange").firstChild.nodeValue=text.empty;
     const count=view.change.planes[channel][1].toLocaleString();
-    $("meaning").textContent=["较 E"+(view.deltaFrom??view.before)+" · "+effectFocus.label(node,view,channel)+" 变化 "+count+" 像素",$("meaning").textContent].filter(Boolean).join(" · ");
+    $("meaning").textContent=["较 E"+(view.deltaFrom??view.before),effectFocus.label(node,view,channel)+" "+text.label+" "+count+" 像素",$("meaning").textContent].filter(Boolean).join(" · ");
   }else if(mesh){
     const [l,t,r,b]=meshExtent(node.mesh,!!view.flipY).map(Math.round);
     const triInfo=node.mesh.triangles.toLocaleString()+" 三角形";
@@ -424,7 +440,7 @@ $("copy").onclick=()=>{
     const [l,t,r,b]=meshExtent(node.mesh,!!view.flipY).map(Math.round);
     lines.push("VS 后投影 · "+node.mesh.triangles+" 三角形 · x "+l+"–"+r+", y "+t+"–"+b);
   }
-  else if((lookMode==="delta"||lookMode==="highlight")&&view.change)lines.push("本次变化 EID "+(view.deltaFrom??view.before)+" → "+node.eid+" · "+view.change.planes[channel][1]+" 像素");
+  else if((lookMode==="delta"||lookMode==="highlight")&&view.change)lines.push(effectFocus.changeText(view).label+" EID "+(view.deltaFrom??view.before)+" → "+node.eid+" · "+view.change.planes[channel][1]+" 像素");
   if(strokes.length&&!comparing&&!mesh)lines.push("原纹理像素，左上角为 (0, 0)：",...strokes.map(locationMark));
   copyLocation(lines.join("\n"),$("fallback"));
 };

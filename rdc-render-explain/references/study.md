@@ -1,6 +1,6 @@
 # 多事件批量取证
 
-多笔 Draw / Dispatch 要共用绑定、原生差分、取点和算法资料时，用 `study` 一次准备。它会预热报告图片，按实际状态抽查像素；配置了 Ruri 时还会准备 Shader。**事件多不等于需要整包取证。** 只看绑定用 [inspect](frame.md)，只查指定位置用 [trace](region.md)，已知要比较的附件可直接做[变化图](report.md#只看哪些像素变了)。
+多笔 Draw / Dispatch 要共用绑定、差分、取点和算法资料时，用 `study` 一次准备。它会预热报告图片，按实际状态抽查像素；配置了 Ruri 时还会准备 Shader。**事件多不等于需要整包取证。** 只看绑定用 [inspect](frame.md)，只查指定位置用 [trace](region.md)，已知要比较的附件可直接做[变化图](report.md#只看哪些像素变了)。
 
 ## 选择范围
 
@@ -17,6 +17,8 @@ python -B -X utf8 "<工具>" study "<场景.rdc>" --eids 41-48 53 79 --probe-eid
 
 ## 选择要取的材料
 
+- 差分：默认 `--diff preview` 在缩放和 WebP 编码前比较原尺寸内存预览。讲流程时，深度看灰度，模板看分区。高光截断、负值和很小的深度差异可能看不出来。只有需要精确判断时，给相关事件用 `--diff native`；`report --study` 沿用对应底稿的模式。
+
 - [算法](shader.md)：DXBC/DXIL 可传 `--ruri "<本机 Ruri DLL 或 EXE>"`。设置了 `RURI_SHADER_DECOMPILER` 时即使省略参数也会启动反编译。默认导出所选事件的有效阶段；已确定只需部分阶段可用 `--targets 48:vs 48:ps`。要求其中某支有阅读版用 `--key-shaders 48:ps`；全部指定程序完整重构用 `--readable full`。有配对符号再传 `--metadata`。
 - 参数：有原稿时按[静态引用](shader.md#符号对照)取值，按事件看 `constantSamples` 和 `constant_gaps`。只要形状或不需常量时可加 `--no-constants`。实值缺失不能视为相同。
 - 视图：`--flip-y` 只影响输出显示，不改原始取点。默认不导出网格，用户明确需要几何投影时才加 `--mesh`。
@@ -29,7 +31,7 @@ python -B -X utf8 "<工具>" study "<场景.rdc>" --eids 41-48 53 79 --probe-eid
 | 想知道什么 | 看同名前缀下的哪些材料 |
 |---|---|
 | 绑定和管线状态 | `.bindings.txt` 和完整 JSON。截断不等于未绑定。 |
-| 哪些通道变了 | `.deltas.txt` 按附件计数，框左上含、右下不含。命中点是变化区样本，不一定查过历史。 |
+| 哪些通道变了 | `.deltas.txt` 按附件计数。标「预览」的是显示差分；模板箭头仅在所有变化像素的前后编号一致时出现。框左上含、右下不含。命中点不一定查过历史。 |
 | 变化在哪 | `.regions.png` 每笔只展示一种蒙版，优先 RGB、再看 Alpha、模板和深度。`.sheet.png` 供认图，区分差分裁片与累计图。没有蒙版不等于没执行。 |
 | 为什么变了 | `.pixels.txt` 提供候选与抽查点。精确值查 JSON 的 `pixels`，核对片元测试、覆盖和版本。 |
 | 算法与绘制差异 | `.media/reading` 中的工作单、`.hlsl.txt` 索引和 `.writing.txt` 的实测对照。切片、同式和处理句只是候选。 |

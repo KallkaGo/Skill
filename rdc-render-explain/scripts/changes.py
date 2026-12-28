@@ -12,6 +12,28 @@ class UnsupportedComparison(ValueError):
     """Valid snapshots, but there is no lossless channel mask for this layout."""
 
 
+def tag_depth(info):
+    """Use the DSV binding, not just a typeless texture format, to identify the planes."""
+    fmt = info["format"].upper().removeprefix("DXGI_FORMAT_")
+    if not fmt.startswith("S8"):
+        info["depthView"] = "DS" if any(x in fmt for x in ("S8", "R24G8", "R32G8X24")) else "D"
+
+
+def preview_channels(info):
+    """Only compare the channels represented by this view, never padded TGA lanes."""
+    fmt = info["format"].upper().removeprefix("DXGI_FORMAT_")
+    if not all(info.get(k, 1) == 1 for k in ("arraysize", "mips", "ms_samples", "depth")):
+        return ""
+    if info.get("depthView"):
+        return "RG" if info["depthView"] == "DS" else "R"
+    if "_UINT" in fmt or "_SINT" in fmt or "_SNORM" in fmt:
+        return ""
+    layout = fmt.split("_")[0]
+    if not re.fullmatch(r"(?:[RGBAX]\d+)+", layout):
+        return ""
+    return "".join(c for c in "RGBA" if c in layout)
+
+
 def preview_surface(header, length, size, code):
     """Unambiguous single-plane DX10 export, with no gamma or alpha conversion."""
     width, height = size
@@ -144,7 +166,20 @@ def difference(a, b, size, stride, parts):
         delta = ImageChops.difference(Image.frombuffer("L", size, x, "raw", "L", 0, 1),
                                       Image.frombuffer("L", size, y, "raw", "L", 0, 1))
         union = delta if union is None else ImageChops.lighter(union, delta)
-    return union.point([0] + [255] * 255, mode="1") if union is not None else None
+    return union
+
+
+def channel_masks(deltas):
+    """Threshold both sources identically. Alpha never contributes to RGB coverage."""
+    from PIL import ImageChops
+
+    rgb = None
+    for ch, delta in deltas:
+        mask = delta.point([0] + [255] * 255, mode="1") if delta is not None else None
+        if ch != "A" and mask is not None:
+            rgb = mask if rgb is None else ImageChops.logical_or(rgb, mask)
+        yield ch, mask
+    yield "RGB", rgb
 
 
 def packed_planes(before, after, size, stride, layout):
@@ -186,16 +221,10 @@ def packed_planes(before, after, size, stride, layout):
                 a, b = x.crop(rect).tobytes(), y.crop(rect).tobytes()
                 offset, region = (left // 8, top + first), (right - left, last - first)
             del x, y
-        rgb = None
-        for channel, parts in layout.items():
-            mask = difference(a, b, region, stride, parts)
-            if mask is None:
-                continue
-            store(channel, offset, mask)
-            if channel != "A":
-                rgb = mask if rgb is None else ImageChops.logical_or(rgb, mask)
-        if rgb is not None:
-            store("RGB", offset, rgb)
+        deltas = ((ch, difference(a, b, region, stride, parts)) for ch, parts in layout.items())
+        for channel, mask in channel_masks(deltas):
+            if mask is not None:
+                store(channel, offset, mask)
     return {channel: mask.tobytes() if mask is not None else None for channel, mask in planes.items()}
 
 
@@ -208,8 +237,6 @@ def mask_alpha(image):
 
 async def change_masks(query, directory, pic, previous, *, sources=None, encode=None, keep_code=None, recent=None):
     """Compare native stored channel bits; zero changes do not imply zero work."""
-    from PIL import Image
-
     if pic["ms"] > 1 or pic.get("previewWidth"):
         raise UnsupportedComparison("isolate needs an original-size single-sample target")
     size = pic["width"], pic["height"]
@@ -224,6 +251,47 @@ async def change_masks(query, directory, pic, previous, *, sources=None, encode=
         if (step, layout) != (step_b, other):
             raise ValueError("Comparison formats differ")
         planes = packed_planes(a, b, size, step, layout)
+
+    for item in encode_masks(planes, size, encode):
+        yield item
+
+
+def preview_record(before, after, channels, encode, *, stencil=False):
+    """Compare source-size TGA channels before thumbnailing, false colour or WebP."""
+    from PIL import ImageChops
+
+    if before.size != after.size or before.mode != after.mode:
+        raise ValueError("Incompatible preview pair")
+    extra = {}
+
+    def deltas():
+        for ch in channels:
+            a, b = before.getchannel(ch), after.getchannel(ch)
+            delta = ImageChops.difference(a, b)
+            if not delta.getbbox():
+                yield ch, None
+                continue
+            if stencil and ch == "G":
+                # A single arrow is valid only if every changed pixel agrees.
+                values = [[v for v, n in enumerate(im.histogram(mask=delta)) if n] for im in (a, b)]
+                if all(len(v) == 1 for v in values):
+                    extra["transition"] = [v[0] for v in values]
+            yield ch, delta
+
+    planes = {ch: mask.tobytes() if mask else None for ch, mask in channel_masks(deltas())}
+    return mask_record(encode_masks(planes, before.size, encode), basis="preview", **extra)
+
+
+def mask_record(items, **metadata):
+    """Store each encoded mask once. Plane indices are local to this comparison."""
+    urls, planes = {}, {}
+    for ch, count, url in items:
+        planes[ch] = [urls.setdefault(url, len(urls)) if url else -1, count]
+    return dict(planes=planes, masks=list(urls), **metadata)
+
+
+def encode_masks(planes, size, encode):
+    from PIL import Image
 
     encoded = {}
     for ch, bits in planes.items():

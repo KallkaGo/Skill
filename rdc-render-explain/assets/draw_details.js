@@ -189,9 +189,10 @@ function stageEvents(n,target){
   if(target&&target!==n.eid)open(ops.findIndex(o=>o.eid===target));
 }
 
+const outputChanged=item=>item?.state==="written"||item?.state==="preview";
 function evidenceTone(item){
-  if(item.state==="disabled"||item.state==="unchanged")return "muted";
-  return ["written","code","tested","verified","observed"].includes(item.state)?"proven":"bound";
+  if(["disabled","unchanged","quiet"].includes(item.state))return "muted";
+  return outputChanged(item)||["code","tested","verified","observed"].includes(item.state)?"proven":"bound";
 }
 function ioFact(item){
   if(item.state==="unknown")return "";
@@ -208,7 +209,7 @@ function ioDetail(n,rid,item){
   if(!item)return "";
   if(item.state==="unknown")return item.label==="证据冲突"?"绑定与图像变化不一致，无法归因于本次绘制。":"";
   if(item.sampleChannels)return "局部"+item.sampleChannels+"值改变";
-  if(item.state==="verified"||item.state==="disabled")return item.reason;
+  if(["verified","disabled","quiet","preview"].includes(item.state))return item.reason;
   if(item.slots?.length)return item.slots.map(s=>{
     if(s.state==="code")return s.binding+" · "+s.method;
     return s.binding+(s.state==="observed"?" · 本次有访问":" · 仅绑定");
@@ -276,7 +277,7 @@ function sourceChecks(n){
       const name=rid===depth?"深度 / 模板":v?bindingName(v):item.slots?.map(s=>s.binding).join(" / ")||
         (other?.slot!=null?"RT "+other.slot+" 原值":heading);
       const body=addRow(name,rid),detail=ioDetail(n,rid,item);
-      if(item.state==="disabled"||item.state==="unchanged")body.append(el("span",ioFact(item),"proofState muted"));
+      if(evidenceTone(item)==="muted")body.append(el("span",ioFact(item),"proofState muted"));
       if(rid===depth&&side==="outputs"&&other?.label.startsWith("深度")&&item.state!=="disabled")
         body.append(el("span",other.label,"proofState"));
       body.append(detail);

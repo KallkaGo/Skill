@@ -136,7 +136,9 @@ const reader=(()=>{
     try{preview=await effectFocus.prepare(image,n,v,ch,images,matte)}
     catch{image.textContent="预览无法显示";return}
     if(!figure.isConnected)return;
-    let wide=false,mark=depth&&preview.canMark;
+    const legend=preview.partition&&el("div","","stencilLegend");
+    if(legend)figure.after(legend);
+    let wide=false,mark=depth&&!legend&&preview.canMark;
     const frame=btn("",()=>{wide=!wide;paint()});
     const show=btn("",()=>{mark=!mark;updateMark()});
     if(ownStep&&preview.canMark)tools.append(show);
@@ -145,6 +147,7 @@ const reader=(()=>{
     show.title="橙色表示"+effectFocus.label(n,v,ch)+"变化的位置";
     function updateMark(){
       preview.mark(mark);
+      if(legend)effectFocus.legend(legend,v,mark);
       show.textContent=mark?"隐藏标记":"标出变化";
       pressed(show,mark);
     }

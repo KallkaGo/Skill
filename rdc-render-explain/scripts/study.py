@@ -407,9 +407,13 @@ def _observations(active, masks, infos, *, regions=None, flip_y=False, probe_eid
         for slot, delta in outputs:
             counts = delta["change"]["planes"]
             name = "RT"+str(slot) if slot != "DS" else "DS"
+            if delta["change"].get("basis") == "preview":
+                name += "预览"
             channels = (("D", "R"), ("S", "G")) if slot == "DS" else (("RGB", "RGB"), ("A", "A"))
             labels.append(name+" "+"/".join(f"{label}:{counts[k][1]}" for label, k in channels if k in counts))
-        # The locator, stencil comparisons and blend probes use the same native planes.
+            if pair := delta["change"].get("transition"):
+                labels[-1] += f" 模板 {pair[0]}→{pair[1]}"
+        # The locator and probes use the same full-resolution masks.
         decoded = {}
 
         def color_plane(slot, *channels):
@@ -586,7 +590,7 @@ def pixel_digest(traces, rows):
 
 
 def preview_hints(rows):
-    """Views we can start while collecting native planes, before pixel evidence is ready."""
+    """Views we can start while collecting the comparison pairs."""
     written = {rid for row in rows for rid in known_outputs(row)}
     seen, hints = set(), {}
     for row in rows:
@@ -775,7 +779,10 @@ def sheet(spec, output):
             plane = _plane(spec["masks"], change, "RGB", "A") if change else None
             channels = (change or {}).get("planes", {})
             alpha_only = channels.get("A", (-1, 0))[1] and not channels.get("RGB", (-1, 0))[1]
-            with _image((alpha_only and pic.get("alpha")) or pic["rgb"]) as image:
+            stencil = pic.get("stencil") if channels.get("G", (-1, 0))[1] else None
+            if stencil:
+                plane = _plane(spec["masks"], change, "G")
+            with _image(stencil or (alpha_only and pic.get("alpha")) or pic["rgb"]) as image:
                 image = image.convert("RGB")
             if plane:
                 box = plane.getbbox()
@@ -952,7 +959,7 @@ def confirm_operations(planned, spec, rows, programs):
                                for s in io.get("inputs", {}).get(rid, {}).get("slots", ()))
                        for rid, binding, symbol, sid in inputs)
                 or not _isolated(views.values(), outputs)
-                or any(io.get("outputs", {}).get(rid, {}).get("state") not in ("written", "unchanged")
+                or any(io.get("outputs", {}).get(rid, {}).get("state") not in ("written", "unchanged", "preview", "quiet")
                        or not (views[rid].get("change") or {}).get("planes") for rid in outputs)):
             raise ValueError(f"E{eid}: 最终输入或逐通道差分不足以支持自动处理句，请核对并手写 story[1]")
 
@@ -990,7 +997,7 @@ def _output_facts(node, bound):
 
     views = {v["rid"]: v for v in node.get("views", ()) if v.get("role") != "input"}
     changes, other = defaultdict(list), defaultdict(list)
-    changed, depth_channels, sampled = [], [], []
+    changed, depth_channels, sampled, visible = [], [], [], []
     unresolved = False
     for name, rid in targets:
         readonly = rid == depth and (bound.get("depth_state") or {}).get("write") is False
@@ -998,7 +1005,13 @@ def _output_facts(node, bound):
         item = node["io"]["outputs"].get(rid, {})
         view = views.get(rid, {})
         planes = (view.get("change") or {}).get("planes")
-        if planes and item.get("state") in ("written", "unchanged"):
+        if item.get("state") in ("preview", "quiet"):
+            values = channel_counts(planes, depth=rid == depth)
+            channels = "、".join(k for k, n in values.items() if n)
+            if channels:
+                visible.append(channels if rid == depth else f"{name} 的 {channels}")
+            other[f"的{channels}预览有变化" if channels else "预览未见变化"].append(target)
+        elif planes and item.get("state") in ("written", "unchanged") and not item.get("sampleChannels"):
             before = view.get("deltaFrom", view.get("before"))
             values = channel_counts(planes, depth=rid == depth)
             changes[before].append(target + "、".join(f"{k} {n:,}" for k, n in values.items()))
@@ -1023,10 +1036,14 @@ def _output_facts(node, bound):
         changed = [f"{len(changed)} 个输出附件的存储值"]
     if changed or depth_channels:
         result = "、".join(changed + depth_channels) + "发生变化。"
+    elif visible:
+        result = "预览中，" + ("多个输出附件" if len(visible) > 2 else "、".join(visible)) + "发生变化。"
     elif sampled:
         result = "在抽查点，" + "、".join(sampled) + "发生变化。"
     elif unresolved:
         result = "无法把附件差分归到这次调用。"
+    elif "预览未见变化" in other:
+        result = "对照绘制前后，预览未见变化。"
     elif changes:
         result = "已比较的通道值没有变化。"
     else:
@@ -1036,13 +1053,15 @@ def _output_facts(node, bound):
 
 def _describe_change(draft, node, bound, images):
     view = display_view(node, images)
-    if not view or node["io"]["outputs"].get(view["rid"], {}).get("state") != "written":
+    if not view or node["io"]["outputs"].get(view["rid"], {}).get("state") not in ("written", "preview"):
         return
     planes = (view.get("change") or {}).get("planes", {})
     for channel, count in channel_counts(planes, depth=view["rid"] == bound.get("depth")).items():
         if count:
             slot = f"RT{view['slot']} " if "slot" in view else ""
-            draft["title"] = node["title"] = f"{slot}{channel} 改变 {count:,} 个像素"
+            preview = view["change"].get("basis") == "preview"
+            title = f"{slot}{channel} 预览变化" if preview else f"{slot}{channel} 改变 {count:,} 个像素"
+            draft["title"] = node["title"] = title
             draft["displayRid"] = node["focusRid"] = view["rid"]
             return
 

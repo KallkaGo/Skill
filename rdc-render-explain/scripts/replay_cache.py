@@ -219,6 +219,15 @@ class ReplayCache:
             self.hits[kind] += 1
         return value
 
+    def get_masks(self, native_key, preview_key=None):
+        """Preview requests may use native evidence; the reverse is never valid."""
+        if preview_key is not None:
+            record = self.get("preview_masks", preview_key)
+            if record is not None:
+                return record
+        # Legacy LA masks are still valid native comparisons.
+        return self.get("change_masks", native_key) or self.get("change_masks", [1, *native_key[1:]])
+
     def skipped_binding(self, row):
         """Old JSON has no seek metadata. Match the bad packet, not every receipt for that EID."""
         bound = row.get("bound")
@@ -310,15 +319,14 @@ class ReplayCache:
             self.skipped[key] += cost
             raise QueryLimit(f"达到回溯查询上限 {self.query_limit}，未查 {key}（--max-queries）")
 
-    def _charge(self, name, args, *, reserve=0):
+    def _charge(self, name, args, *, reserve=0, comparison=False):
         key = args["tool_name"] if name == "call_backend_tool" else name
         cost = len(args["points"]) if self.query_limit is not None and name == "probe_pixels" else 1
         previews = 0
         if name == "export_textures":
-            # TGA previews piggyback on native comparisons, but are still report media.
-            # Count them in export telemetry, never against the evidence budget.
+            # Charge comparison snapshots, not display-only TGA piggybacking on a DDS batch.
             key, cost = "export_texture", len(args["items"])
-            if self.query_limit is not None:
+            if self.query_limit is not None and not comparison:
                 previews = sum(item["format"] == "TGA" for item in args["items"])
         self.check_budget(key, cost - previews, reserve=reserve)
         self.query_start += previews
@@ -521,7 +529,7 @@ class ReplayCache:
             finally:
                 self.wait_ns[label] += time.perf_counter_ns() - start
 
-        async def query(name, *, _scan=False, **args):
+        async def query(name, *, _scan=False, _comparison=False, **args):
             if (name == "batch_query" and args.get("stop_on_error") is False
                     and all(cacheable(q["tool"], q["arguments"]) for q in args["queries"])):
                 return await self._batch(timed, args["queries"], query, scan=_scan)
@@ -535,7 +543,7 @@ class ReplayCache:
                 data = self.get(name, args)
                 if data is not None:
                     return data
-            self._charge(name, args)
+            self._charge(name, args, comparison=_comparison)
             self.requests += 1
             data = await timed(name, **args)
             if save:

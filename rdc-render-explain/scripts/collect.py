@@ -4,6 +4,7 @@ import io
 from bisect import bisect_left
 from collections import defaultdict
 
+from attachments import stencil_may_write
 from changes import UnsupportedComparison, mask_alpha
 from contributions import frame_input, known_outputs, requested_sources
 from draw_io import shader_inputs, witnesses
@@ -224,7 +225,7 @@ async def _deltas(query, row, wanted, events, coverage, info_for, compare, prefe
         except (FusionError, ValueError) as exc:
             if slot is None and not isinstance(exc, (FusionError, UnsupportedComparison)):
                 raise
-            row["_issues"][rid] = "缺少可用的原生差分：" + str(exc)[:160]
+            row["_issues"][rid] = "缺少可用的差分：" + str(exc)[:160]
 
     # With a tight budget, finish each slot before spending on the next texture's metadata.
     cache = getattr(query, "cache", None)
@@ -245,8 +246,13 @@ async def _deltas(query, row, wanted, events, coverage, info_for, compare, prefe
         except SessionFailure:
             raise
         except (FusionError, ValueError) as exc:
-            row["_issues"][rid] = "缺少可用的原生差分：" + str(exc)[:160]
+            row["_issues"][rid] = "缺少可用的差分：" + str(exc)[:160]
             continue
+        if slot is None:
+            # The probe planner still needs the dimensions of a read-only test surface.
+            bound = row["bound"]
+            if (bound.get("depth_state") or {}).get("write") is False and not stencil_may_write(bound):
+                continue
         if group:
             targets.append((slot, rid, info))
         else:
@@ -365,7 +371,7 @@ async def supplement(query, active, anchors, traces, spec, programs, rows, cover
     draws = [r for r in active if r["type"] == "Draw"]
     colors = {r["eid"]: _color_targets(r, anchors[r["eid"]], {} if all_deltas else proven) for r in draws}
     depth = {r["eid"]: [(None, r["bound"]["depth"])] for r in draws if study and r["bound"].get("depth")}
-    # One info read and two native planes per target. Preserve color-first priority when capped.
+    # One info read and two snapshots per target. Preserve color-first priority when capped.
     cache = getattr(query, "cache", None)
     if depth and (not cache or cache.fits_budget(3 * (sum(map(len, colors.values())) + len(depth)))):
         for eid, target in depth.items():

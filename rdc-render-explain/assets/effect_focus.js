@@ -1,7 +1,10 @@
-// Draw only from exported images and the selected native bit-change plane.
+// Draw only from exported images and the selected full-size change plane.
 const effectFocus=(()=>{
   const bound=n=>n.ops?.find(op=>op.eid===n.eid)?.bound;
   const isDepth=(n,v)=>!!v.rid&&bound(n)?.depth===v.rid;
+  const stencil=(pic,ch)=>ch==="G"&&pic.stencil;
+  const changeText=v=>v.change.basis==="preview"?
+    {label:"预览变化",empty:"当前通道的预览未见变化"}:{label:"本次变化",empty:"当前通道的存储值未变"};
   function main(n){
     const all=(n.views||[]).filter(v=>v.role!=="input");
     const selected=all.find(v=>v.rid===(n.displayRid??n.focusRid));
@@ -25,6 +28,7 @@ const effectFocus=(()=>{
     return "";
   }
   function label(n,v,ch,pics=images){
+    if(pics[v.key]?.depthGray)return ch==="G"?"模板分区":"深度灰度";
     if(!isDepth(n,v))return ch;
     const kind=layout(n,v,pics);
     if(ch==="RGB")return {DS:"深度 / 模板",D:"深度",S:"模板"}[kind]||"深度 / 模板附件";
@@ -34,10 +38,30 @@ const effectFocus=(()=>{
   }
   function channel(n,v,pics=images){
     const p=v.change?.planes;
+    if(pics[v.key]?.depthGray)return pics[v.key].stencil&&p?.G?.[1]?"G":"R";
     if(!isDepth(n,v))return !p?.RGB?.[1]&&p?.A?.[1]?"A":"RGB";
     const kind=layout(n,v,pics);
     if(kind==="DS"&&p?.G?.[1])return "G";
     return kind&&p?.R?.[1]?"R":"RGB";
+  }
+
+  function legend(box,v,mark){
+    box.replaceChildren();
+    const pair=v.change?.transition;
+    const values={...images[v.previous]?.stencilValues,...images[v.key].stencilValues};
+    const chip=value=>{
+      const item=el("span",value,"stencilValue");
+      item.style.setProperty("--chip",values[value]);
+      return item;
+    };
+    if(pair&&pair.every(value=>values[value])){
+      box.append("本次模板",chip(pair[0]),"→",chip(pair[1]));
+      const rest=Object.keys(values).filter(value=>!pair.includes(Number(value)));
+      if(rest.length)box.append("其他分区",...rest.map(chip));
+    }else{
+      box.append("模板值",...Object.keys(values).map(chip));
+    }
+    if(mark)box.append(el("span","橙色为本次变化","stencilMark"));
   }
 
   function draw(container,base,mask,pic,box,flip,location,count){
@@ -55,6 +79,7 @@ const effectFocus=(()=>{
     }
     const image=layer(),sx=base.naturalWidth/w,sy=base.naturalHeight/h;
     image.imageSmoothingQuality="high";
+    if(pic.stencil)image.imageSmoothingEnabled=false;
     image.drawImage(base,l*sx,t*sy,cw*sx,ch*sy,0,0,W,H);
     const tint=mask&&layer();
     if(tint){
@@ -89,10 +114,11 @@ const effectFocus=(()=>{
     const contextRid=n.contextRid||Object.values(bound(n)?.rt_slots||{})[0];
     const other=depth&&contextRid&&n.views?.find(a=>a.role!=="input"&&a.rid===contextRid);
     const rt=other&&pics[other.key];
-    const context=rt?.rgb&&rt.width===w&&rt.height===h;
+    const partition=stencil(pic,ch);
+    const context=!partition&&rt?.rgb&&rt.width===w&&rt.height===h;
     const alpha=!depth&&ch==="A"&&pic.alpha;
-    const url=context?rt.rgb:alpha||pic.rgb;
-    const source=context?"用同一笔的颜色画面定位":depth?"附件预览":alpha?"A 通道底图":"颜色底图";
+    const url=context?rt.rgb:partition||alpha||pic.rgb;
+    const source=context?"用同一笔的颜色画面定位":partition?name:depth?"附件预览":alpha?"A 通道底图":"颜色底图";
     const caption=[n.title,source].filter(Boolean).join(" · ");
     const [base,mask]=await Promise.all([loadImage(url),matte&&loadImage(matte).catch(()=>null)]);
     const canMark=mask?.naturalWidth===w&&mask.naturalHeight===h;
@@ -105,7 +131,7 @@ const effectFocus=(()=>{
       if(overlay)overlay.hidden=!on;
       container.setAttribute("aria-label",on&&overlay?caption+" · 橙色："+name+"的变化位置":caption);
     }
-    return {frame,mark,canMark};
+    return {frame,mark,canMark,partition};
   }
-  return {isDepth,label,channel,prepare,main,initial};
+  return {isDepth,label,channel,prepare,main,initial,legend,stencil,changeText};
 })();

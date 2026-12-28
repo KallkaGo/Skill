@@ -381,8 +381,15 @@ def _output(row, view, witness):
             return _entry("disabled", "只读", "不写深度或模板。")
     if planes:
         values = channel_counts(planes, depth=rid == b.get("depth"))
-        counts = [f"{label} {count:,}" for label, count in values.items()]
         from_eid = view.get("deltaFrom", view.get("before"))
+        if view["change"].get("basis") == "preview":
+            visible = "、".join(k for k, n in values.items() if n)
+            if visible:
+                return _entry("preview", "预览有变化", f"与 E{from_eid} 的预览相比，{visible} 有变化。")
+            if witness:
+                return _entry("written", "抽查已写入", **witness)
+            return _entry("quiet", "预览未见变化", "预览可能略去细微差异，不能据此判断是否写入。")
+        counts = [f"{label} {count:,}" for label, count in values.items()]
         reason = f"对比紧邻动作 E{from_eid} 的原始通道位：" + "，".join(counts) + " 像素变化。"
         if any(n for _, n in planes.values()):
             return _entry("written", "已写入", reason)
@@ -486,7 +493,7 @@ def assess(spec, rows, traces, programs):
                 continue
             rid = view["rid"]
             state = _output(row, view, hits.get((eid, rid)))
-            if (state["state"] == "written" and view.get("slot") is not None
+            if (state["state"] in ("written", "preview") and view.get("slot") is not None
                     and not old_color_needed(b, view["slot"])):
                 state["overwrite"] = True
             outputs[rid] = state
@@ -498,7 +505,7 @@ def assess(spec, rows, traces, programs):
             for rid, item in collection.items():
                 counts[item["state"]] += 1
                 if item["state"] in ("bound", "unknown", "partial") or (
-                        item["state"] == "unchanged" and node.get("sourceScope") not in ("local", "focused")):
+                        item["state"] in ("unchanged", "quiet") and node.get("sourceScope") not in ("local", "focused")):
                     gaps.append(dict(eid=eid, rid=rid, side=side, reason=item["reason"]))
         for reason in dict.fromkeys(node.get("sourceGaps", []) + binding_gaps(b)):
             gaps.append(dict(eid=eid, reason=reason))

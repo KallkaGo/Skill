@@ -5,7 +5,7 @@ import io
 import json
 from pathlib import Path
 
-from rdc import encoded, render
+from rdc import PICTURE_CHANNELS, encoded, render
 from readings import reader_spec
 
 TAG = '<script id="report" type="application/json">'
@@ -22,7 +22,7 @@ def extract(path):
         raw_tex = text.split(TEX_TAG, 1)[1].split(";</script>", 1)[0]
         textures = json.loads(raw_tex)
         for image in data.get("images", {}).values():
-            for ch in ("rgb", "alpha"):
+            for ch in PICTURE_CHANNELS:
                 if isinstance(image.get(ch), int):
                     image[ch] = textures[image[ch]]
         if data.get("masks"):
@@ -80,15 +80,15 @@ def compact_images(data):
         pic = data["images"][key]
         if not limit or max(pic.get("previewWidth", pic["width"]), pic.get("previewHeight", pic["height"])) <= limit:
             continue
-        for channel in ("rgb", "alpha"):
-            if pic[channel] is None:
+        for channel in PICTURE_CHANNELS:
+            if pic.get(channel) is None:
                 continue
             raw = base64.b64decode(pic[channel].split(",", 1)[1], validate=True)
             is_webp = pic[channel].startswith("data:image/webp;base64,")
             with Image.open(io.BytesIO(raw), formats=["WEBP"] if is_webp else ["PNG"]) as image:
                 if channel == "alpha" and image.size == (1, 1):
                     continue
-                image.thumbnail((limit, limit), Image.Resampling.LANCZOS)
+                image.thumbnail((limit, limit), Image.Resampling.NEAREST if pic.get("depthGray") else Image.Resampling.LANCZOS)
                 plane = image.getchannel("R") if is_webp and channel == "alpha" else image
                 pic[channel] = encoded(plane, fmt="webp" if is_webp else "png")
                 if channel == "rgb":
@@ -107,8 +107,8 @@ def pack(pages, output, *, compact=False):
         if compact:
             compact_images(data)
         for image in data["images"].values():
-            for channel in ("rgb", "alpha"):
-                value = image[channel]
+            for channel in PICTURE_CHANNELS:
+                value = image.get(channel)
                 if value is not None:
                     if not value.startswith(IMAGE_PREFIXES):
                         raise ValueError("Expected an offline report with embedded PNG or WebP images")

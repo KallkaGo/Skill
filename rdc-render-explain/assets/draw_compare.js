@@ -105,10 +105,11 @@ function compareMasks(a,b,body){
     }
     const {v,index,count}=change;
     const legend=el("figcaption","");
-    legend.append(el("b","E"+n.eid+" · "+count.toLocaleString()+" 像素"),
+    const text=effectFocus.changeText(v);
+    legend.append(el("b","E"+n.eid+" · "+text.label+" "+count.toLocaleString()+" 像素"),
       el("div",label+" "+short(v.rid)+" · 相对 E"+(v.deltaFrom??v.before),"sub"));
     fig.append(box,legend);
-    if(!count)box.textContent="该通道无变化";
+    if(!count)box.textContent=text.empty;
     else loadImage(data.masks[index]).then(img=>{
       if(!box.isConnected)return;
       const c=el("canvas",""),g=c.getContext("2d");

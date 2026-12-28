@@ -290,6 +290,13 @@ h3{font-size:15px}
 :root[data-theme=dark] #channels [data-channel=G]{color:#76db9e}
 :root[data-theme=dark] #channels [data-channel=B]{color:#8bb5ff}
 #compare.on{color:var(--blue);background:#5588fa19}
+#channels.depthView button[data-channel]{font:500 13px var(--sans);color:var(--body)}
+.stencilLegend{display:flex;align-items:center;gap:12px;overflow:auto;white-space:nowrap;font-size:14px;color:var(--body);padding:4px 0 10px}
+.lessonBody .stencilLegend{padding:12px 0 0}
+.stencilValue,.stencilMark{display:inline-flex;align-items:center;gap:6px}
+.stencilValue{font:600 14px var(--mono)}
+.stencilValue:before,.stencilMark:before{content:"";width:13px;height:13px;border-radius:3px;background:var(--chip,#ff770c);box-shadow:inset 0 0 0 1px #8885}
+.stencilMark{color:var(--quiet);font-size:13px}
 #pens{gap:10px;margin-bottom:11px;justify-content:space-between}
 #pens button svg{width:15px;height:15px}
 #coords{margin-left:auto;color:var(--quiet);font-size:12px}

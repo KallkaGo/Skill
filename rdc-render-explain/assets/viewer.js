@@ -6,7 +6,7 @@ if($("quickData"))reports.quick=JSON.parse($("quickData").textContent);
 if(typeof rdcTextures!=="undefined"){
   for(const report of Object.values(reports)){
     for(const pic of Object.values(report.images)){
-      for(const ch of ["rgb","alpha"])if(pic[ch]!==null)pic[ch]=rdcTextures[pic[ch]];
+      for(const ch of ["rgb","alpha","stencil"])if(typeof pic[ch]==="number")pic[ch]=rdcTextures[pic[ch]];
     }
     if(report.masks)report.masks=report.masks.map(m=>typeof m==="number"?rdcTextures[m]:m);
   }

@@ -85,7 +85,7 @@ const flowGraph=(()=>{
     const result=[...rows.values()];
     if(!output)result.sort((a,b)=>b.links.length-a.links.length);
     if(data===reader.report){
-      const rank=r=>r.evidence?.state==="written"||materialName(node,r.rid)?0:r.links.length?1:r.view?2:3;
+      const rank=r=>outputChanged(r.evidence)||materialName(node,r.rid)?0:r.links.length?1:r.view?2:3;
       result.sort((a,b)=>rank(a)-rank(b));
     }
     return result;
