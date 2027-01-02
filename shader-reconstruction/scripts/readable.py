@@ -143,6 +143,7 @@ def prepare_one(folder, item, job, layout, command, hit, scope):
 
 
 def prepare(args, groups):
+    lang = getattr(args, "lang", "en")
     requested = set(args.key_shaders or [])
     if requested - {f"{u['eid']}:{g['program']['stage']}" for g in groups.values() for u in g["uses"]}:
         raise ValueError("Key shader is not present in this receipt")
@@ -195,7 +196,7 @@ def prepare(args, groups):
                     required = (args.scope == "full" or bool(args.raw)
                                 or any(f"{u['eid']}:{prog['stage']}" in requested for u in uses))
                     job = dict(id=key, stage=prog["stage"], profile=prog["profile"], members=members,
-                               uses=uses, required=required)
+                               uses=uses, required=required, lang=lang)
                     if bucket["warning"]:
                         job["warning"] = bucket["warning"]
                     if layout:
@@ -204,7 +205,7 @@ def prepare(args, groups):
                                              cached(db, item, job, layout), args.scope)
             jobs = [tasks[k].result() for k in groups if k in tasks]
         write(args.work / "requests.json", dict(version=VERSION, scope=args.scope, cache=not args.no_cache, jobs=jobs))
-    return dict(worklist.status(args.work), required=sorted(requested), programs=len(jobs),
+    return dict(worklist.status(args.work), required=sorted(requested), programs=len(jobs), lang=lang,
                 named=sum(j["named"] for j in jobs), reused=sum(j["cached"] for j in jobs),
                 warnings={j["id"]: j["warning"] for j in jobs if "warning" in j})
 
@@ -277,6 +278,7 @@ def main():
     focus.add_argument("--lines", type=int, nargs="+", help="Trace specific original line numbers")
     focus.add_argument("--depth", type=int, choices=range(1, 17), default=10, metavar="1..16")
     focus.add_argument("--named", action="store_true", help="Use the named source's own line numbers")
+    focus.add_argument("--lang", choices=("en", "zh"), help="Override the worksheet language for this slice only")
     for action, help_text in (("status", "Show pending and active programs"),
                               ("next", "Claim the most useful ready program"),
                               ("check", "Validate and save one claimed reconstruction or an authored batch"),
@@ -296,6 +298,8 @@ def main():
     p = commands.add_parser("prepare", parents=[receipt])
     p.add_argument("--stream", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--scope", choices=("key", "full"))
+    p.add_argument("--lang", choices=("en", "zh"),
+                   help="Language of worksheet hints and binding comments (default: RDC plan or en)")
     p.add_argument("--key-shaders", nargs="+", metavar="EID:STAGE")
     p.add_argument("--ruri", type=Path, default=os.environ.get("RURI_SHADER_DECOMPILER") or None)
     p.add_argument("--dotnet", type=Path)
@@ -320,6 +324,9 @@ def main():
             return
         groups, request = inputs(args)
         if args.command == "prepare":
+            args.lang = args.lang or request.get("lang", "en")
+            if args.lang not in ("en", "zh"):
+                raise ValueError("Expected en or zh for the worksheet language")
             args.scope = args.scope or request.get("scope", "key")
             if args.scope not in ("key", "full") or (request.get("scope") == "full" and args.scope != "full"):
                 raise ValueError("Reading mode does not meet the selected receipt's requirements")

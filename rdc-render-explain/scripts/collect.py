@@ -4,6 +4,7 @@ import io
 from bisect import bisect_left
 from collections import defaultdict
 
+from language import tr
 from attachments import stencil_may_write
 from changes import UnsupportedComparison, mask_alpha
 from contributions import frame_input, known_outputs, requested_sources
@@ -15,8 +16,8 @@ from pixels import group_fragments, index_trace
 from probes import GROUP, trace_rounds
 
 
-def auto_trace_name(end, rid):
-    return f"自动取证 E{end} · {rid}"
+def auto_trace_names(end, rid):
+    return f"Auto trace E{end} · {rid}", f"自动取证 E{end} · {rid}"
 
 
 def _plain(info):
@@ -80,7 +81,7 @@ async def _shader_sources(query, active, programs):
             if not lines:
                 if cache:
                     cache.invalidate("get_shader_info", args)
-                raise FusionError("未取得可核对的完整源文件")
+                raise FusionError(tr("No complete source available for verification", "未取得可核对的完整源文件"))
             shared[stage, sid] = dict(sid=sid, _source=lines)
             if cache and args["event_id"] == missing[stage, sid]:
                 cache.put("source_event", [stage, sid], args["event_id"])
@@ -111,10 +112,10 @@ async def _descriptor_reads(query, row, *, pages=None):
             pages.extend(cached["pages"])
         return {tuple(r) for r in cached["reads"]}
     if not await supports(query, "get_descriptor_access", "descriptor_access_v1"):
-        raise FusionError("当前窗口无动态访问证据，且没有匹配的 Shader 读取代码")
+        raise FusionError(tr("No dynamic access evidence in this window or matching shader read instruction", "当前窗口无动态访问证据，且没有匹配的 Shader 读取代码"))
     epoch = replay_epoch(query)
     if not epoch:
-        raise FusionError("缺少回放代次，未合并描述符证据")
+        raise FusionError(tr("Missing replay epoch; descriptor evidence was not merged", "缺少回放代次，未合并描述符证据"))
     result, scan, offset = set(), 0, 0
     while True:
         data = unwrap(await query("get_descriptor_access", **key, expected_epoch=epoch,
@@ -124,19 +125,19 @@ async def _descriptor_reads(query, row, *, pages=None):
                 or data.get("offset") != offset or data.get("scan_offset") != scan
                 or not isinstance(data.get("items"), list) or "next_offset" not in data
                 or "next_scan_offset" not in data or type(data.get("complete")) is not bool):
-            raise FusionError("描述符事件、回放代次或分页不匹配")
+            raise FusionError(tr("Descriptor event, replay epoch or page mismatch", "描述符事件、回放代次或分页不匹配"))
         if pages is not None:
             pages.append(data)
         if data.get("dynamic_supported") is not True:
             if pages is not None:
-                detail = data.get("dynamic_reason") or "无动态访问记录"
-                raise FusionError("只提供静态绑定：" + "；".join(map(str, [detail, *(data.get("missing") or [])])))
-            raise FusionError("回放只提供静态绑定，未找到匹配的 Shader 读取代码")
+                detail = data.get("dynamic_reason") or tr("No dynamic access record", "无动态访问记录")
+                raise FusionError(tr("Only static bindings available: ", "只提供静态绑定：") + tr("; ", "；").join(map(str, [detail, *(data.get("missing") or [])])))
+            raise FusionError(tr("Only static bindings available; no matching shader read instruction", "回放只提供静态绑定，未找到匹配的 Shader 读取代码"))
         if data.get("missing") != [] or data.get("errors") != []:
-            raise FusionError("描述符映射不完整，未判为已访问")
+            raise FusionError(tr("Incomplete descriptor mapping; access unconfirmed", "描述符映射不完整，未判为已访问"))
         for item in data["items"]:
             if not isinstance(item, dict):
-                raise FusionError("描述符条目不完整")
+                raise FusionError(tr("Incomplete descriptor entry", "描述符条目不完整"))
             loc, resource = item.get("location") or {}, item.get("resource") or {}
             if (item.get("accessed") is True and item.get("evidence_kind") == "dynamic_event"
                     and loc.get("category") == "srv" and not item.get("unresolved")
@@ -147,16 +148,16 @@ async def _descriptor_reads(query, row, *, pages=None):
         cursor, window = data["next_offset"], data["next_scan_offset"]
         if cursor is not None:
             if type(cursor) is not int or not data["items"] or cursor != offset + len(data["items"]):
-                raise FusionError("描述符续页不连续")
+                raise FusionError(tr("Discontinuous descriptor pages", "描述符续页不连续"))
             offset = cursor
         elif window is not None:
             if type(window) is not int or window <= scan:
-                raise FusionError("描述符扫描没有推进")
+                raise FusionError(tr("Descriptor scan made no progress", "描述符扫描没有推进"))
             scan, offset = window, 0
         elif data["complete"]:
             break
         else:
-            raise FusionError("描述符结果不完整")
+            raise FusionError(tr("Incomplete descriptor results", "描述符结果不完整"))
     if cache:
         record = dict(epoch=epoch, reads=list(result))
         if pages is not None:
@@ -225,7 +226,7 @@ async def _deltas(query, row, wanted, events, coverage, info_for, compare, prefe
         except (FusionError, ValueError) as exc:
             if slot is None and not isinstance(exc, (FusionError, UnsupportedComparison)):
                 raise
-            row["_issues"][rid] = "缺少可用的差分：" + str(exc)[:160]
+            row["_issues"][rid] = tr("Comparison unavailable: ", "缺少可用的差分：") + str(exc)[:160]
 
     # With a tight budget, finish each slot before spending on the next texture's metadata.
     cache = getattr(query, "cache", None)
@@ -233,20 +234,20 @@ async def _deltas(query, row, wanted, events, coverage, info_for, compare, prefe
     targets = []
     for slot, rid in wanted:
         if not previous:
-            row["_issues"][rid] = "未找到可对照的紧邻动作"
+            row["_issues"][rid] = tr("No immediately preceding action for comparison", "未找到可对照的紧邻动作")
             continue
         if slot is not None and list(slots.values()).count(rid) > 1:
-            row["_issues"][rid] = "多附件共用资源，无法区分写入视图"
+            row["_issues"][rid] = tr("Multiple attachments share this resource. Cannot identify the written view.", "多附件共用资源，无法区分写入视图")
             continue
         try:
             info = await info_for(eid, rid)
             if not _plain(info):
-                row["_issues"][rid] = "非单层、单 mip、单采样的 2D 目标，需指定子资源"
+                row["_issues"][rid] = tr("Specify a subresource for targets other than single-layer, single-mip, single-sample 2D textures", "非单层、单 mip、单采样的 2D 目标，需指定子资源")
                 continue
         except SessionFailure:
             raise
         except (FusionError, ValueError) as exc:
-            row["_issues"][rid] = "缺少可用的差分：" + str(exc)[:160]
+            row["_issues"][rid] = tr("Comparison unavailable: ", "缺少可用的差分：") + str(exc)[:160]
             continue
         if slot is None:
             # The probe planner still needs the dimensions of a read-only test surface.
@@ -404,26 +405,30 @@ async def supplement(query, active, anchors, traces, spec, programs, rows, cover
         try:
             info = await info_for(end, rid)
             if not _plain(info):
-                raise FusionError("子资源或采样不唯一，未自动推断取点位置")
+                raise FusionError(tr("Ambiguous subresource or sample; no points selected automatically", "子资源或采样不唯一，未自动推断取点位置"))
             xy = _choose(rid, end, writers[rid], consumers[rid], by_id, traces, infos, selection, mask_urls, proven)
             if not xy:
                 continue
             receipt = await point_receipt(query, spec["capture"], rid, end, info, xy)
             trace = index_trace(receipt, spec["capture"])
-            name = auto_trace_name(end, rid)
+            # Existing recipes may cite an automatic trace in either language.
+            names = auto_trace_names(end, rid)
+            cited = ((link.get("proof") or {}).get("trace") for node in anchors.values()
+                     for link in node.get("links", ()) if link["rid"] == rid)
+            name = next((ref for ref in cited if ref in names), tr(*names))
             if study:
                 study.receipts[name] = receipt
             traces[name] = trace
             bad = [s for s in trace["points"].values() if not s["complete"] or s.get("conflicts")]
             if bad:
-                raise FusionError("抽查不完整：" + str(bad[0].get("probe_error") or bad[0].get("conflicts")
-                                                      or bad[0].get("pixel_history_error") or "历史缺失")[:160])
+                raise FusionError(tr("Incomplete spot check: ", "抽查不完整：") + str(bad[0].get("probe_error") or bad[0].get("conflicts")
+                                                      or bad[0].get("pixel_history_error") or tr("Missing history", "历史缺失"))[:160])
             observed, _ = witnesses({name: trace}, by_id)
             for e in writers[rid]:
                 if e <= end and (e, rid) not in proven and (e, rid) not in observed:
                     issues = by_id[e]["_issues"]
-                    note = f"抽查 {len(xy)} 点未确认本次写入，需核对覆盖区域。"
-                    issues[rid] = "；".join(filter(None, (issues.get(rid), note)))
+                    note = tr(f"Points checked: {len(xy)}. Write unconfirmed; check the covered area.", f"抽查 {len(xy)} 点未确认本次写入，需核对覆盖区域。")
+                    issues[rid] = tr("; ", "；").join(filter(None, (issues.get(rid), note)))
         except SessionFailure:
             raise
         except FusionError as exc:
@@ -432,7 +437,7 @@ async def supplement(query, active, anchors, traces, spec, programs, rows, cover
                 has_delta = any(current["bound"]["rt_slots"][str(s)] == rid for s in current.get("_deltas", ()))
                 if e == end or (e, rid) not in proven and not has_delta:
                     issues = by_id[e]["_issues"]
-                    issues[rid] = "；".join(filter(None, (issues.get(rid), str(exc)[:200])))
+                    issues[rid] = tr("; ", "；").join(filter(None, (issues.get(rid), str(exc)[:200])))
 
 
 async def point_receipt(query, stamp, rid, end, info, xy, *, group_size=GROUP):

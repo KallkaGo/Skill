@@ -1,70 +1,72 @@
-# Skill
+# Codex skills
 
-这里的 Codex Skill 可独立安装。用 `adr` 记录项目决策。要从抓帧一路追到 HLSL，可以搭配使用 `rdc-render-explain` 和 `shader-reconstruction`。
+English · [简体中文](README.zh-CN.md)
 
-| Skill | 能做什么 | 运行条件 |
+Install each skill independently, or pair `rdc-render-explain` with `shader-reconstruction` to trace a rendered pixel back to the HLSL that produced it.
+
+| Skill | What it does | Requirements |
 | --- | --- | --- |
-| [adr](adr/SKILL.md) | 手动记录决策及其理由，在 `docs/adr/` 下按主题维护，每个主题一份文档 | 无额外依赖 |
-| [rdc-render-explain](rdc-render-explain/SKILL.md) | 只读分析 RenderDoc 抓帧，查看 Draw / Dispatch 的输入输出、像素变化和资源来源，生成离线 HTML | Python 3.11+、RenderDoc、[RenderDoc MCP Fusion](https://github.com/KallkaGo/RenderDocMCPFusion) 和 Pillow |
-| [shader-reconstruction](shader-reconstruction/SKILL.md) | 将 DXBC / DXIL 字节码反编译为 HLSL，按效果整理有原稿行号可查的阅读版 | Python 和本机的 `Ruri.ShaderDecompiler.exe`。处理独立字节码时不需要 RenderDoc 或 MCP |
+| [rdc-render-explain](rdc-render-explain/SKILL.md) | Inspect RenderDoc captures read-only, trace Draw/Dispatch inputs and outputs, explain pixel changes, and generate offline HTML reports. | Python 3.11+, RenderDoc, [RenderDoc MCP Fusion](https://github.com/KallkaGo/RenderDocMCPFusion), Pillow |
+| [shader-reconstruction](shader-reconstruction/SKILL.md) | Decompile DXBC/DXIL to HLSL and organize readable reconstructions by effect, with line references to the original. | Python and a local `Ruri.ShaderDecompiler.exe`. Standalone bytecode needs neither RenderDoc nor MCP. |
+| [adr](adr/SKILL.md) | Record a decision and its rationale on explicit request, one document per topic in `docs/adr/`. | No additional dependencies |
 
-## 安装到 Codex
+## Install in Codex
 
-直接把这句话发给 Codex：
+Ask Codex:
 
-> 请用 $skill-installer 从 https://github.com/KallkaGo/Skill 安装 adr。
+> Use $skill-installer to install rdc-render-explain from https://github.com/KallkaGo/Skill.
 
-也可以在 Windows PowerShell 里运行 Codex 自带的安装脚本。只需要其中一个时，在 `--path` 后只留对应的目录名。
+Or install all three with the bundled installer in Windows PowerShell. To install a subset, keep only the desired directory names after `--path`.
 
 ```powershell
 $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
 python "$codexHome/skills/.system/skill-installer/scripts/install-skill-from-github.py" --repo KallkaGo/Skill --path adr rdc-render-explain shader-reconstruction
 ```
 
-安装后，各个 Skill 位于 `$CODEX_HOME/skills/` 下，默认是 `~/.codex/skills/`。手动安装时把所需目录并排放在这里，不要再套一层 `Skill`。
+Skills live in `$CODEX_HOME/skills/` (default: `~/.codex/skills/`). For manual installation, place the skill directories side by side there, without an extra `Skill` parent directory.
 
-## 记录项目决策
+## Analyze a capture
 
-确定方案后，输入 `$adr` 记录刚刚敲定的一项决策，也可以指定主题，例如 `$adr 记录本地存储为什么选 SQLite`。只有手动调用才会记录。
+Configure GUI replay using the [Fusion setup instructions](https://github.com/KallkaGo/RenderDocMCPFusion#安装). Run `python -m pip install Pillow` in the Python environment used by Fusion. Frame overviews, bindings, and draw comparisons do not require a decompiler.
 
-首次写入时，技能会在目标项目下创建 `docs/adr/`。每个主题只用一份文档，文件名用英文 `kebab-case`，只写主题。标题和正文用中文，分别写明当前结论和理由。
+> Use $rdc-render-explain to analyze scene.rdc. Show the frame sequence, then explain which draws produced the character outline.
 
-例如，本地存储选用 SQLite 时，记录保存在 `docs/adr/local-storage.md`。重复记录会跳过，新理由会补入正文。如果改用 PostgreSQL，技能会更新同一文件的标题、日期和正文，把原日期、结论和理由简记在文末的「变更记录」中。结论没变过时，不设这一节。
+Results go to `analysis/<capture-name>/` in the current workspace by default. Codex writes explanations in your language unless you request another. The offline interface supports English and Simplified Chinese. When running `rdc.py` manually, English is the default. For Chinese, pass `--lang zh` on every command in the analysis. This selects generated labels and explanations; it does not translate existing recipes, source code, or user-written text.
 
-## 分析抓帧
+## Read an effect report
 
-按 [Fusion 安装说明](https://github.com/KallkaGo/RenderDocMCPFusion#安装) 配好 GUI 回放，在安装 Fusion 的同一个 Python 环境里运行 `python -m pip install Pillow`。只看整帧概览、绑定和绘制变化时不需要反编译器。
+Open the offline HTML and select a step at the top to see the affected area and its explanation. **Switch effect** changes topics or returns to the final image. Orange marks what changed at that step, not necessarily a color change. One draw might mark a shadow region on a face; the next might darken the skin.
 
-> 用 $rdc-render-explain 分析 scene.rdc，先看整帧流程，再解释角色轮廓是哪几次绘制产生的。
+Select a texture in **Flow** to open its details. **Back to Flow** restores your place. When draws share a program, use **Compare draws** to see differences in constants, textures, and pipeline state.
 
-默认输出目录是当前工作区的 `analysis/<抓帧名>/`。
+## Read reconstructed shaders
 
-## 阅读效果报告
+> Use $rdc-render-explain to explain the character outline in scene.rdc. Use the Unity metadata in symbols that matches the bytecode.
 
-打开离线 HTML，点上方的流程步骤，查看对应的局部画面和解释。用「切换效果」换主题或回到成片。橙色标记表示这一步改动的位置，不一定是颜色变化；例如，先在脸上标出投影范围，下一笔才压暗肤色。
+With both rendering skills installed and Ruri configured, Codex reconstructs the key calculations as named, commented HLSL without a separate model API. Select **HLSL**, a shader stage, and a section to read, copy, or save the reconstruction. Original decompiler output and intermediate named versions stay in the local working directory, outside the report.
 
-要查一张纹理的用途，在 **Flow** 里点它。详情会占满页面，点「返回 Flow」可回到原来的位置。多次绘制共用程序时，可用「绘制对比」查看常量、纹理和管线状态的差异。
+Codex writes new explanations, section titles, and HLSL comments in your language unless you request another. Standalone worksheet hints default to English. For Chinese, use `readable.py prepare --lang zh` or pass `--lang zh` to the RDC command that prepares the worksheet. Use `readable.py slice --lang en` or `--lang zh` to change the hints for just one slice. These options leave source code and verified reconstructions intact.
 
-## 阅读重构后的 Shader
+By default, reconstruction focuses on the key effects. To get complete source for every selected program, ask to “reconstruct all shaders in full.” Codex can begin as soon as the first program is ready, prioritize complex programs, and save each verified result. Identical programs can be reused across captures. For similar variants, check shared functions, changed bindings, and calculations that need another look. Draw parameters always come from the current frame.
 
-> 用 $rdc-render-explain 分析 scene.rdc 的角色描边，使用 symbols 目录中与字节码配对的 Unity 元数据。
+Both skills use `analysis/.shader-readings.sqlite` in the workspace by default. If replay caches are separate, use `rdc.py … --shader-cache-dir <directory>` to share the reconstruction library. The scripts do not call a model. Codex checks formulas, branches, and outputs on the first analysis. See [reconstruction tasks and metadata matching](shader-reconstruction/references/readable.md).
 
-同时安装两个 Skill 并配置 Ruri 后，当前 Codex 会把关键计算整理成有名称和中文注释的 HLSL，无需额外模型 API。点 **HLSL**，选着色阶段和计算段即可阅读、复制或保存重构版。原稿和命名版留在本地工作目录，不打包进报告。
+## Configure the shader decompiler
 
-默认重构关键效果。需要每个选中程序的整支源码时，明确说“完整重构所有 Shader”。首支就绪即可开始解读，复杂程序优先，核对一支就保存一支。相同程序可跨抓帧复用，近似变体会标出共同函数、变化的绑定与需要重查的计算，绘制参数仍取本帧。
+Ruri is not bundled. Keep its runtime directory intact. If decompilation is needed and no working path is available, Codex asks for the **full path to `Ruri.ShaderDecompiler.exe`** and whether to save it.
 
-两套 Skill 默认共用工作区的 `analysis/.shader-readings.sqlite`。回放缓存分开存放时，用 `rdc.py … --shader-cache-dir <重构库目录>` 指定共用位置。脚本不调用模型，首次分析仍由 Codex 核对公式、分支与输出。见[重构工作单和元数据配对](shader-reconstruction/references/readable.md)。
+For a single use, supply the path in your request:
 
-## 指定 Shader 反编译器
+> Use $shader-reconstruction to reconstruct pixel.dxbc with `C:\Tools\Ruri\Ruri.ShaderDecompiler.exe`. Explain the alpha calculation.
 
-仓库不附带 Ruri。首次需要反编译且没有可用路径时，Codex 会询问 **`Ruri.ShaderDecompiler.exe` 的完整路径**，以及是否保存。请保留 Ruri 的完整运行目录。
+To reuse it, ask Codex to verify and save the path. Once verified, it is stored in the Windows user environment variable `RURI_SHADER_DECOMPILER` for both skills. You can continue in the current session. On the command line, `--ruri` takes precedence over the environment variable. See the [Ruri runtime guide](shader-reconstruction/references/ruri-runtime.md) for temporary configuration and DLL use.
 
-**只用一次**，直接在请求中给出路径即可。例如：
+## Record a project decision
 
-> 用 $shader-reconstruction 重建 pixel.dxbc，反编译器路径是 `C:\Tools\Ruri\Ruri.ShaderDecompiler.exe`。请解释透明度的计算。
+After settling on an approach, invoke `$adr` explicitly. For example: `$adr Record why we chose SQLite for local storage`.
 
-**以后自动使用**，在回复时说明“验证后保存”。Codex 会先验证路径，再写入 Windows 用户环境变量 `RURI_SHADER_DECOMPILER`，供两个 Skill 共用。本次可以直接继续。手动运行时，`--ruri` 优先于环境变量。临时设置和 DLL 用法见 [Ruri 运行说明](shader-reconstruction/references/ruri-runtime.md)。
+On first use, the skill creates `docs/adr/` in the target project. Each topic has one English `kebab-case` filename such as `local-storage.md`. Unless you specify a language, it follows the existing document or project convention, then your language. Duplicate entries are skipped; new reasons are added to the existing document. A switch to PostgreSQL would update the same document and move the previous date, decision, and rationale to a change history, which appears only when a decision changes.
 
-## 维护报告页面
+## Maintain the report viewer
 
-修改页面时，从 [rdc-render-explain/assets](rdc-render-explain/assets) 下的源文件入手：`viewer.html` 只放页面结构，`viewer.css` 管样式，`viewer.js` 管页面启动和切换。绘制详情、图片操作和 Shader 阅读分别在 `draw_details.js`、`media.js` 和 `shader.js` 中。生成报告时，`scripts/rdc.py` 的 `report_parts()` 会把这些文件内联到同一个 HTML，离线查看无需另带资源目录。
+Edit the sources in [rdc-render-explain/assets](rdc-render-explain/assets). The page structure lives in `viewer.html`, styling in `viewer.css`, and startup and navigation in `viewer.js`. Draw details, image controls, and shader reading live in `draw_details.js`, `media.js`, and `shader.js`. The `report_parts()` function in `scripts/rdc.py` inlines these files into a single HTML report for offline viewing.

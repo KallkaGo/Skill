@@ -12,17 +12,18 @@ const reader=(()=>{
   }
   if(!report)return {hide,updateDetail(){},inputUse(){}};
   tab.hidden=false;
-  $("focus").querySelector("span").textContent="绘制详情";
+  $("focus").querySelector("span").textContent=tr("Draw details","绘制详情");
   const groups=new Map(),stages=report.nodes;
   const index=new Map(stages.map(n=>[n.eid,n]));
   const groupOf=n=>groups.get(n.chapter||n.title);
   const anchor=n=>n.ops?.find(o=>o.eid===n.eid);
   const main=effectFocus.main;
+  const step=n=>[n.eid,n.title,(n.story&&storyText(n.story.slice(1)))||n.note];
   for(const n of stages){
     const key=n.chapter||n.title;
     if(!groups.has(key))groups.set(key,{name:key,steps:[],lead:n});
     const g=groups.get(key);
-    g.steps.push([n.eid,n.title,n.story?.slice(1).join("")||n.note]);
+    g.steps.push(step(n));
     if(n.guide)g.lead=n;
   }
   const chapters=Array.from(groups.values());
@@ -35,11 +36,11 @@ const reader=(()=>{
   const spotlight=index.get(report.highlight);
   let current,section;
   const picker=el("label","","chapterMenu"),select=el("select","");
-  select.setAttribute("aria-label","切换效果");
-  select.add(new Option("成片与总览"));
+  select.setAttribute("aria-label",tr("Switch effect","切换效果"));
+  select.add(new Option(tr("Final frame and overview","成片与总览")));
   for(const g of chapters)select.add(new Option(g.name));
   select.onchange=()=>select.selectedIndex?read(chapters[select.selectedIndex-1]):overview();
-  picker.append(icon("layers"),el("span","切换效果"),icon("next"),select);
+  picker.append(icon("layers"),el("span",tr("Switch effect","切换效果")),icon("next"),select);
   const file=el("span",report.title.split("·")[0].trim(),"briefName");
   $("modes").before(picker,file);
 
@@ -84,11 +85,11 @@ const reader=(()=>{
     const page=enter(n,g);
     // An inspector jump can land on a draw omitted from the short tour.
     const steps=g.steps.some(s=>s[0]===n.eid)?g.steps:
-      [...g.steps,[n.eid,n.title,n.story?.slice(1).join("")||n.note]].sort((a,b)=>a[0]-b[0]);
+      [...g.steps,step(n)].sort((a,b)=>a[0]-b[0]);
     const pos=steps.findIndex(s=>s[0]===n.eid);
     page.append(el("h1",g.question));
     const line=el("nav","","lessonPath");
-    line.setAttribute("aria-label","效果流程");
+    line.setAttribute("aria-label",tr("Effect steps","效果流程"));
     if(steps.length>1){
       for(const [j,[eid,label]] of steps.entries()){
         const b=btn("",()=>read(g,index.get(eid)));
@@ -113,9 +114,9 @@ const reader=(()=>{
     const caption=el("div","","readCaption");
     caption.append(el("p",words,"readText"));
     const next=steps[pos+1],after=chapters[chapters.indexOf(g)+1];
-    const onward=btn(next?"下一步":after?"下一效果":"看成片",
+    const onward=btn(next?tr("Next step","下一步"):after?tr("Next effect","下一效果"):tr("Final frame","看成片"),
       ()=>next?read(g,index.get(next[0])):after?read(after):overview());
-    onward.title=next?.[1]||after?.name||"成片与总览";
+    onward.title=next?.[1]||after?.name||tr("Final frame and overview","成片与总览");
     onward.append(icon("next"));onward.className="primary";
     caption.append(onward);body.append(caption);
   }
@@ -134,7 +135,7 @@ const reader=(()=>{
     const matte=needsMask?data.masks?.[idx]:null;
     let preview;
     try{preview=await effectFocus.prepare(image,n,v,ch,images,matte)}
-    catch{image.textContent="预览无法显示";return}
+    catch{image.textContent=tr("Preview unavailable","预览无法显示");return}
     if(!figure.isConnected)return;
     const legend=preview.partition&&el("div","","stencilLegend");
     if(legend)figure.after(legend);
@@ -142,18 +143,18 @@ const reader=(()=>{
     const frame=btn("",()=>{wide=!wide;paint()});
     const show=btn("",()=>{mark=!mark;updateMark()});
     if(ownStep&&preview.canMark)tools.append(show);
-    else if(needsMask&&!preview.canMark)tools.append(el("span","变化图无法显示"));
+    else if(needsMask&&!preview.canMark)tools.append(el("span",tr("Change mask unavailable","变化图无法显示")));
     if(local)tools.append(frame);
-    show.title="橙色表示"+effectFocus.label(n,v,ch)+"变化的位置";
+    show.title=tr(`Orange marks changes in ${effectFocus.label(n,v,ch)}`,`橙色表示${effectFocus.label(n,v,ch)}变化的位置`);
     function updateMark(){
       preview.mark(mark);
       if(legend)effectFocus.legend(legend,v,mark);
-      show.textContent=mark?"隐藏标记":"标出变化";
+      show.textContent=mark?tr("Hide marks","隐藏标记"):tr("Show changes","标出变化");
       pressed(show,mark);
     }
     function paint(){
       const area=local&&!wide?box:[0,0,pic.width,pic.height];
-      frame.textContent=wide?"回到局部":"看全图";
+      frame.textContent=wide?tr("Back to region","回到局部"):tr("Full frame","看全图");
       preview.frame(area,wide&&box);
       updateMark();
     }
@@ -168,7 +169,7 @@ const reader=(()=>{
       for(const s of n.io?.inputs?.[v.rid]?.slots||[]){
         const p=shaderPrograms(op).find(p=>p.sid===s.sid&&p.stage===s.stage);
         const section=shaderSection(p,s.line);
-        if(section)bar.append(btn(s.binding+" · 查看计算",()=>openShader(op,s.stage,section)));
+        if(section)bar.append(btn(s.binding+tr(" · View calculation"," · 查看计算"),()=>openShader(op,s.stage,section)));
       }
     }
     bar.hidden=!bar.childElementCount;
@@ -176,7 +177,7 @@ const reader=(()=>{
   function updateDetail(n){
     $("storyLine")?.remove();
     if(data!==report||!n.story)return;
-    const row=el("p",n.story.join(""));row.id="storyLine";
+    const row=el("p",storyText(n.story));row.id="storyLine";
     $("note").before(row);
   }
   function sharedReadings(n){
@@ -187,13 +188,13 @@ const reader=(()=>{
       if(match(n)>=0)continue;
       const source=stages.find(m=>anchor(m)?.shaderRefs?.includes(idx)&&match(m)>=0);
       if(!source)continue;
-      const link=btn(p.stage.toUpperCase()+" 共用算法 · 读 E"+source.eid+" 的解读",()=>{
+      const link=btn(p.stage.toUpperCase()+tr(` shared algorithm · See E${source.eid} analysis`,` 共用算法 · 读 E${source.eid} 的解读`),()=>{
         choose(source);
         const d=$("code").children[match(source)+1];
-        const back=btn("返回 E"+n.eid,()=>choose(n));
+        const back=btn(tr("Back to E","返回 E")+n.eid,()=>choose(n));
         d.open=true;d.querySelector("summary").after(back);d.scrollIntoView({block:"start"});
       });
-      link.title="只共用算法，参数以当前绘制为准";
+      link.title=tr("Only the algorithm is shared. Use the current draw’s parameters.","只共用算法，参数以当前绘制为准");
       link.className="sharedReading";$("code").append(link);
     }
   }

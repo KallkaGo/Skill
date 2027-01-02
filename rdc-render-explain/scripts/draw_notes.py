@@ -2,21 +2,25 @@
 from collections import Counter, defaultdict
 
 from attachments import color_target, comparison_name, has_stencil, ps_written_slots, stencil_label
+from language import tr
 
 
 def _blend(params):
     op, src, dst = (params.get(k) for k in ("op", "src", "dst"))
     if op in ("Min", "Minimum", "Max", "Maximum"):
-        return "取较小值" if op.startswith("Min") else "取较大值"
+        return tr("minimum", "取较小值") if op.startswith("Min") else tr("maximum", "取较大值")
     if not all((op, src, dst)):
         return None
     if op == "Add":
-        name = {("One", "Zero"): "取源值", ("One", "One"): "与旧值相加",
-                ("Zero", "One"): "保留旧值", ("SrcAlpha", "InvSrcAlpha"): "按源透明度混合",
-                ("DstCol", "Zero"): "乘以目标颜色", ("Zero", "SrcCol"): "乘以源颜色"}
+        name = {("One", "Zero"): tr("use source", "取源值"),
+                ("One", "One"): tr("add to destination", "与旧值相加"),
+                ("Zero", "One"): tr("keep destination", "保留旧值"),
+                ("SrcAlpha", "InvSrcAlpha"): tr("blend by source alpha", "按源透明度混合"),
+                ("DstCol", "Zero"): tr("multiply by destination color", "乘以目标颜色"),
+                ("Zero", "SrcCol"): tr("multiply by source color", "乘以源颜色")}
         if (src, dst) in name:
             return name[src, dst]
-    return f"{op}（源 {src}，目标 {dst}）"
+    return tr(f"{op} (source {src}, destination {dst})", f"{op}（源 {src}，目标 {dst}）")
 
 
 def _color_mode(target):
@@ -24,16 +28,16 @@ def _color_mode(target):
     if type(mask) is not int or not 0 <= mask <= 15:
         return
     if not mask:
-        return "关闭颜色写入"
+        return tr("color writes disabled", "关闭颜色写入")
     channels = "".join(ch for i, ch in enumerate("RGBA") if mask & (1 << i))
     if target.get("logic_enabled") is True:
         if target.get("logic_op"):
-            return f"{channels} 逻辑运算 {target['logic_op']}"
+            return tr(f"{channels} logic operation {target['logic_op']}", f"{channels} 逻辑运算 {target['logic_op']}")
         return
     if target.get("logic_enabled") is not False:
         return
     if target.get("enabled") is False:
-        return f"{channels} 不混合"
+        return tr(f"{channels} no blending", f"{channels} 不混合")
     if target.get("enabled") is not True:
         return
     rgb = _blend(target.get("color") or {}) if mask & 7 else None
@@ -45,7 +49,7 @@ def _color_mode(target):
         parts.append(f"{channels.rstrip('A')} {rgb}")
     if alpha:
         parts.append("A " + alpha)
-    return "、".join(parts) or None
+    return tr(", ", "、").join(parts) or None
 
 
 def pipeline(bound):
@@ -55,10 +59,11 @@ def pipeline(bound):
         depth = bound.get("depth_state") or {}
         func = comparison_name(depth.get("func"))
         if depth.get("enabled") is True and func:
-            write = {True: "，允许写深度", False: "，深度只读"}.get(depth.get("write"), "")
-            parts.append(f"深度 {func}{write}")
+            write = {True: tr(", depth writes enabled", "，允许写深度"),
+                     False: tr(", depth read-only", "，深度只读")}.get(depth.get("write"), "")
+            parts.append(tr("Depth ", "深度 ") + func + write)
         if has_stencil(bound) and (bound.get("stencil_state") or {}).get("enabled") is True:
-            parts.append("模板 " + stencil_label(bound))
+            parts.append(tr("Stencil ", "模板 ") + stencil_label(bound))
     # Report events store only effective targets; study rows keep the raw blend state.
     if "color_state" in bound:
         bound = dict(bound, blend=dict(independent_blend=bound.get("independent_blend"),
@@ -67,14 +72,15 @@ def pipeline(bound):
     outputs = ps_written_slots(bound)
     groups = defaultdict(list)
     for slot in sorted(map(int, slots)):
-        mode = _color_mode(color_target(bound, slot))
-        if mode and (mode == "关闭颜色写入" or outputs is not None and slot in outputs):
+        target = color_target(bound, slot)
+        mode = _color_mode(target)
+        if mode and (target.get("write_mask") == 0 or outputs is not None and slot in outputs):
             groups[mode].append(slot)
     for mode, ids in groups.items():
-        label = ("RT" + "、".join(map(str, ids)) if len(ids) < 3 or ids[-1]-ids[0]+1 != len(ids)
+        label = ("RT" + tr(", ", "、").join(map(str, ids)) if len(ids) < 3 or ids[-1]-ids[0]+1 != len(ids)
                  else f"RT{ids[0]}–{ids[-1]}")
         parts.append(f"{label} {mode}")
-    return "；".join(parts)
+    return tr("; ", "；").join(parts)
 
 
 def measured(row, node):
@@ -141,10 +147,12 @@ def related_draws(rows):
         for eid in dict.fromkeys((program, by_slot)):
             if eid is None:
                 continue
-            reasons = [f"共用 {stage.upper()}"] if eid == program else []
+            reasons = [tr(f"same {stage.upper()}", f"共用 {stage.upper()}")] if eid == program else []
             if eid in matches:
-                reasons.append(f"索引数及 {matches[eid]} 个纹理槽的资源相同")
-            yield eid, row["eid"], "、".join(reasons)
+                count = matches[eid]
+                reasons.append(tr(f"same index count and matching textures in {count} slot{'s' if count > 1 else ''}",
+                                  f"索引数及 {count} 个纹理槽的资源相同"))
+            yield eid, row["eid"], tr(", ", "、").join(reasons)
 
 
 def _changes(row):
@@ -158,25 +166,25 @@ def _changes(row):
 
 def _difference(left, right, first, second):
     a, b = left["bound"], right["bound"]
-    for key, label in (("idx", "索引"), ("inst", "实例")):
+    for key, label in (("idx", tr("Indices", "索引")), ("inst", tr("Instances", "实例"))):
         x, y = ((v.get("counts") or {}).get(key) for v in (a, b))
         if x != y and x is not None and y is not None:
             yield f"{label} {x}→{y}"
     for stage in sorted(a["shaders"].keys() & b["shaders"].keys()):
         x, y = a["shaders"][stage], b["shaders"][stage]
         if x and y and x != y:
-            yield f"{stage.upper()} 不同"
+            yield stage.upper() + tr(" differs", " 不同")
     changed_slots = set()
     if left["type"] == "Draw":
         x, y = ((v.get("rasterizer") or {}).get("cull") for v in (a, b))
         if x and y and x != y:
-            yield f"剔除 {x}→{y}"
-        for field, label in (("depth_state", "深度"), ("stencil_state", "模板")):
+            yield tr("Culling ", "剔除 ") + f"{x}→{y}"
+        for field, label in (("depth_state", tr("Depth", "深度")), ("stencil_state", tr("Stencil", "模板"))):
             if a.get(field) and b.get(field) and a[field] != b[field]:
                 if field == "stencil_state" and stencil_label(a) != stencil_label(b):
-                    yield f"模板 {stencil_label(a)} → {stencil_label(b)}"
+                    yield f"{label} {stencil_label(a)} → {stencil_label(b)}"
                 else:
-                    yield label + "配置不同"
+                    yield label + tr(" settings differ", "配置不同")
         for slot in sorted(map(int, a.get("rt_slots") or {})):
             ta, tb = color_target(a, slot), color_target(b, slot)
             if ta and tb and ta != tb:
@@ -185,23 +193,25 @@ def _difference(left, right, first, second):
                     changed_slots.add(f"RT{slot}")
                     yield f"RT{slot} {u} → {v}"
         if not changed_slots and a.get("blend") and b.get("blend") and a["blend"] != b["blend"]:
-            yield "混合状态不同"
+            yield tr("Blend states differ", "混合状态不同")
     x, y = _textures(left), _textures(right)
     changed = [f"{stage} t{slot}" + (f"[{i}]" if i else "")
                for stage, slot, i in x.keys() & y.keys() if x[stage, slot, i] != y[stage, slot, i]]
     if changed:
-        yield "换图 " + "、".join(sorted(changed))
+        yield tr("Different textures: ", "换图 ") + tr(", ", "、").join(sorted(changed))
     x, y = _changes(left), _changes(right)
     changed = [k for k in x.keys() & y.keys() if x[k] != y[k]]
     if changed:
         changed.sort(key=lambda k: (k.split(".")[0] not in changed_slots, -abs(x[k]-y[k]), k))
-        yield "差分像素 " + "、".join(f"{k} {x[k]}→{y[k]}" for k in changed[:3]) + (
-            f" 等 {len(changed)} 项" if len(changed) > 3 else "")
+        counts = tr(", ", "、").join(f"{k} {x[k]}→{y[k]}" for k in changed[:3])
+        total = tr(f" ({len(changed)} total)", f" 等 {len(changed)} 项") if len(changed) > 3 else ""
+        yield tr("Changed pixel counts: ", "差分像素 ") + counts + total
     x, y = measured(left, first), measured(right, second)
     common = x.keys() & y.keys()
     if common:
         diff = [k for k in sorted(common) if x[k][0] != y[k][0]]
-        yield f"共同实测常量 {len(common)} 项中 {len(diff)} 项不同"
+        yield tr(f"Measured constant components that differ: {len(diff)} of {len(common)} compared",
+                 f"共同实测常量 {len(common)} 项中 {len(diff)} 项不同")
         # Surface a change from each block before listing more matrix components.
         examples = {}
         for k in diff:
@@ -218,4 +228,5 @@ def comparison_hints(rows, nodes):
     for src, eid, cue in related_draws(rows[e] for e in by_id):
         differences = list(_difference(rows[src], rows[eid], by_id[src], by_id[eid]))
         if differences:
-            yield f"E{src} → E{eid}（{cue}）：{'；'.join(differences)}"
+            prefix = tr(f" ({cue}): ", f"（{cue}）：")
+            yield f"E{src} → E{eid}" + prefix + tr("; ", "；").join(differences)

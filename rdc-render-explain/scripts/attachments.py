@@ -2,6 +2,7 @@
 import operator
 import re
 
+from language import tr
 from pixels import component, failed
 
 # RenderDoc CompareFunction, not the API-specific D3D or Vulkan numeric constants.
@@ -143,37 +144,37 @@ def stencil_label(bound):
     """Readable fixed-function settings; a configuration is not a fragment verdict."""
     state = bound.get("stencil_state") or {}
     if state.get("enabled") is not True:
-        return "测试关闭 · 不写模板" if state.get("enabled") is False else "模板状态未知"
+        return tr("Test disabled · No stencil writes", "测试关闭 · 不写模板") if state.get("enabled") is False else tr("Unknown stencil state", "模板状态未知")
     labels = []
     for face in _faces(state):
-        func = comparison_name(face.get("function", face.get("func"))) or "比较未知"
+        func = comparison_name(face.get("function", face.get("func"))) or tr("Unknown comparison", "比较未知")
         ref = face.get("reference", face.get("ref", state.get("reference", state.get("ref"))))
         read = _mask(face, state, "compareMask", "read_mask")
         write = _mask(face, state, "writeMask", "write_mask")
-        parts = [func, f"参考值 {ref}" if type(ref) is int and ref >= 0 else "参考值未知"]
-        for name, mask in (("读", read), ("写", write)):
-            parts.append(f"{name}掩码 0x{mask:02X}" if mask is not None else f"{name}掩码未知")
+        parts = [func, tr(f"Reference {ref}", f"参考值 {ref}") if type(ref) is int and ref >= 0 else tr("Unknown reference", "参考值未知")]
+        for name, mask in ((tr("Read", "读"), read), (tr("Write", "写"), write)):
+            parts.append(tr(f"{name} mask 0x{mask:02X}", f"{name}掩码 0x{mask:02X}") if mask is not None else tr(f"{name} mask unknown", f"{name}掩码未知"))
         labels.append(" · ".join(parts))
-    return labels[0] if len(set(labels)) == 1 else "正面 " + labels[0] + "；背面 " + labels[1]
+    return labels[0] if len(set(labels)) == 1 else tr("Front: ", "正面 ") + labels[0] + tr("; Back: ", "；背面 ") + labels[1]
 
 
 def stencil_dependency(bound, writers, batch):
     """Prove that this producer's change matters to an observed stencil comparison."""
     state = bound.get("stencil_state") or {}
     if state.get("enabled") is not True or not has_stencil(bound):
-        return "open", "未确认模板测试使能状态"
+        return "open", tr("Cannot confirm whether stencil testing is enabled", "未确认模板测试使能状态")
     if any(str(s).lower().startswith(("sv_stencilref", "gl_fragstencilref")) for s in bound.get("ps_outputs", [])):
-        return "open", "Shader 可改写模板参考值，缺少片元实际参考值"
+        return "open", tr("The shader can override the stencil reference. The fragment’s actual reference is missing.", "Shader 可改写模板参考值，缺少片元实际参考值")
     start = component(writers[0].get("preMod"), "stencil", "")
     end = component(writers[-1].get("postMod"), "stencil", "")
     if start is None or end is None:
-        return "open", "模板前后值证据不完整"
+        return "open", tr("Incomplete stencil values before or after the write", "模板前后值证据不完整")
     witness = None
     for f in batch:
         # Only fragments which still see this exact version can witness the link.
         value = component(f.get("preMod"), "stencil", "")
         if value is None:
-            return "open", "消费片元模板前值证据不完整"
+            return "open", tr("Missing initial stencil value for the consuming fragment", "消费片元模板前值证据不完整")
         if value != end:
             break
         flags = set(failed(f))
@@ -181,22 +182,22 @@ def stencil_dependency(bound, writers, batch):
             continue
         rejected = f.get("stencilTestFailed")
         if type(rejected) is not bool or f.get("directShaderWrite") or f.get("serialization_error"):
-            return "open", "缺少可信的逐片元模板测试记录"
+            return "open", tr("No reliable per-fragment stencil test record", "缺少可信的逐片元模板测试记录")
         tests = {_comparison(state, face) for face in _faces(state, f, bound)}
         if None in tests or len(tests) != 1:
-            return "open", "模板比较函数、参考值或读掩码无效，或正反面不确定"
+            return "open", tr("Invalid stencil function, reference or read mask, or ambiguous face orientation", "模板比较函数、参考值或读掩码无效，或正反面不确定")
         func, ref, mask = tests.pop()
         passed = TEST[func](ref, value & mask)
         if passed == rejected:
-            return "open", "模板比较与片元测试记录冲突"
+            return "open", tr("Stencil comparison conflicts with the fragment test record", "模板比较与片元测试记录冲突")
         if TEST[func](ref, start & mask) != passed:
-            result = "通过" if passed else "拒绝"
-            witness = f"模板 {func}（参考值 & 掩码 = {ref}，读掩码 0x{mask:02X}），前值 {value}，测试{result}"
+            result = tr("passed", "通过") if passed else tr("failed", "拒绝")
+            witness = tr(f"Stencil {func} (reference & mask = {ref}, read mask 0x{mask:02X}), prior value {value}: test {result}", f"模板 {func}（参考值 & 掩码 = {ref}，读掩码 0x{mask:02X}），前值 {value}，测试{result}")
         after = component(f.get("postMod"), "stencil", "")
         if after is None:
-            return "open", "消费片元模板后值证据不完整"
+            return "open", tr("Missing final stencil value for the consuming fragment", "消费片元模板后值证据不完整")
         if after != end:
             break
     if witness:
         return "verified", witness
-    return "open", "未找到依赖这次模板改写的有效比较记录"
+    return "open", tr("No valid comparison was found that depended on this stencil change", "未找到依赖这次模板改写的有效比较记录")

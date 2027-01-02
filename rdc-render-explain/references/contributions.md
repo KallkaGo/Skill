@@ -1,87 +1,87 @@
-# 从结果追查贡献
+# Trace contributions from a result
 
-## 先选能区分解释的证据
+## Choose evidence that distinguishes explanations
 
-写清要解释的现象和观察点：捕获、EID、RID、子资源，以及像素范围或缓冲区范围。用户问一次调用就查这一次；问画面来源则从**能看到该现象的最后一个相关结果**开始，不把找到的第一张中间图当终点。没有特定物体、网格或固定的 Pass 顺序要求。
+Describe the effect and observation point: capture, EID, RID, subresource, and pixel or buffer range. For a question about one call, inspect that call. For image provenance, start at the **last relevant result showing the effect**, not the first intermediate you find. Assume no particular object, mesh, or pass order.
 
-- 有空间范围：在原图核对命中点，再选能区分两种解释的对照点。窄边或透明叠加时对照内部、边界及相邻背景；只有中心点可能恰好错过目标。用 [trace](region.md) 查实际坐标。
-- 没有可取样的像素：改查下游使用的输出槽、元素或字节范围。确认是同一版本，比较前后内容，找到消费者读取它的位置。
+- For a spatial target, verify a hit on the original image and choose comparison points that distinguish competing explanations. For a thin edge or transparent overlay, compare interior, boundary, and adjacent background. A center point alone may miss the target. Use [trace](region.md) at actual coordinates.
+- Without sampleable pixels, inspect the output slot, elements, or byte range used downstream. Confirm the version, compare contents before and after, and locate the consumer's read.
 
-## 先追关键分支
+## Trace key branches first
 
-用户问“本次读写了什么”时只查本次调用。解释遮挡、模板、混合或输入来源时，按疑点看像素历史、实际测试状态或资源版本。要在[报告](report.md)里自动补证，可在消费节点写 `focusSources`，用 `report --auto-io`。例如深度与模板共用同一附件，若只问遮挡且原因是深度测试，就只追 `depth`。已有片元记录时，排除没有命中该次调用的附件坐标；纹理读取不要求消费事件在输入纹理上留下片元。
+For “What did this call read and write?” inspect only this call. For occlusion, stencil, blending, or input provenance, check pixel history, actual test state, or resource versions as appropriate. To collect evidence automatically in a [report](report.md), set `focusSources` on the consumer node and use `report --auto-io`. For example, even when depth and stencil share an attachment, trace only `depth` if a depth test explains the occlusion in question. When fragment records exist, exclude attachment coordinates with no hit for that call. A texture read does not require a consumer fragment on the input texture.
 
-需要沿多个事件向前调查时，从观察事件出发。已有 [局部取证](region.md) 回执就用 `--trace` 指定，可重复传不同资源；没有坐标时省略。数字只示范语法，不指定物体类别或管线类型。
-
-```powershell
-python -B -X utf8 "<工具>" inspect "<场景.rdc>" --eids 48 --upstream --trace "<输出>/pixels.json" -o "<输出>/chain.json"
-```
-
-查 `discovery.walk`：默认向前 **2 层、最多新增 12 个事件**，不含指定事件。优先核对采样点的写入，再考虑原目标、深度和其他输入。不同位置来自不同写入时分别保留。看 `candidates[].bound_output` 是否能对上真实输出，`stops` 列出停止原因；`hop` 是候选距指定事件的层数，不是置信度。
-
-默认的 `--max-queries 256` 覆盖这次回溯的**全部新查询**，含指定事件、绑定、工具目录、每个资源及每页续查。合并的单次绑定和阶段纹理算一项；批次按子项计，失败也计，缓存命中不计。看回执或 `discovery.walk.query_budget` 的 `spent / limit`：`limited=true` 时 `skipped` 按工具列出未查项。用 `stops` 定位 EID / RID，优先收紧 `--hops`、`--max-events` 或输入范围；需要补查时复用同一缓存，换新输出名。回执 `cache.requests` 是实际往返次数。
-
-GUI 列出 `inspect_texture_usage` 时，同层同 RID 合并到最晚的观察点，再按各自的 EID 截取 `follow[].uses`。只有 schema 声明 `timeline_only` 才按偏移续页，每页 128 项；旧桥接按 EID 续查，保留同一 EID 的不同使用。缺工具时仍用绘制搜索和已知绑定，旧目录不会长期缓存。服务升级后同一目录可自动重试。看 `usage_complete` 和 `usage_error`：记录不全就明确缺口。`version_eid` 只是最近可能写入的线索，不能代替像素、版本或读取证据。
-
-## 从写入查去向
-
-用户问“这个资源后来给谁用”，从指定写入时刻的版本向后看使用记录。按实际阶段和槽位核对消费者的采样、读取范围和通道。下次覆盖、清除或复制可能改变版本；局部写入只影响部分位置。使用记录仅能定位的消费者标成候选，不把同一 RID 的所有调用串成一条链。
-
-## 复制和历史断点
-
-遇到 Clear / Discard 先核对覆盖范围，不跨过断点把此前绘制视为已保留的内容。遇到 Copy / Resolve 可用 `--copy-source "ResourceId::35"` 指定候选源。
-
-`find_draws_by_resource` 的绘制列表可能为空，不能据此判定资源没被写过。先用像素历史找写入事件。GUI 支持使用时间线时，优先用 `inspect --upstream` 加 `--copy-source` 核对复制两端。若仍缺使用记录且用户允许 headless，再通过同一 MCP 为同一路径显式另开 `backend="headless"` 的句柄。核对捕获、事件和资源标识后：
-
-1. 用该句柄调用 `list_backend_tools`，若列出 `get_resource_usage`，按实际 schema 调用 `call_backend_tool(capture_id=该句柄,tool_name="get_resource_usage",arguments={"resourceId":"ResourceId::…"})`。
-2. 在目标与候选源的 entries 里找同一 eventId 的 CopyDst / CopySrc 或对应的 Resolve 记录；核对尺寸、子资源和内容，再从源的上一次有效写入继续。Barrier 不是绘制。只有颜色相似时不画已确认的复制边。最后释放这个额外句柄。
-
-限定 headless 时只用对应工具支持的查询，区分声明和真实绑定，缺少的像素历史、源码或交互报告能力要具体说明。脚本明确要求 GUI，不自动切换后端。
-
-## 深度只读时，模板仍可能变化
-
-例如一个 Draw 禁写深度，但同一深度 / 模板附件（DSV）上的某点模板值从 3 变成 2。下一个 Draw 若在这个点执行 Equal 测试，参考值 2、读掩码 0xFF，原值 3 会失败、实际前值 2 通过，且片元记录与之吻合，就能核实这条模板依赖。若掩码抹掉了改变的位、比较始终成立、正反面规则不同且不知朝向，或出现 -2 等未知值，则不能下此结论。中间有未知值标记为证据不完整，不猜测为覆盖。
-
-指定的来源有相关像素回执但缺少测试配置时，自动报告按需调用 `diagnose_draw`。只想核对一个 Draw 的 DSV 状态时：
+To trace back through several events, start at the observation event. Supply existing [local evidence](region.md) receipts with `--trace`, repeating for different resources. Omit it without coordinates. Numbers illustrate syntax only, not an object class or pipeline type.
 
 ```powershell
-python -B -X utf8 "<工具>" inspect "<场景.rdc>" --eids 48 --diagnose -o "<输出>/tests-48.json"
+python -B -X utf8 "<tool>" inspect "<capture>" --eids 48 --upstream --trace "<out>/pixels.json" -o "<out>/chain.json"
 ```
 
-仅对绑定 DSV 的单个 Draw 查同一附件的状态，不取图、不重复查询像素。看 `diagnosis`、`bound.depth_state` 和 `bound.stencil_state`。窗口无 `draw_diagnostics_v1` 时沿用原绑定；诊断缺失、与绑定矛盾或代次不符时保留缺口。配置只说明允许的操作，实际变化仍要看片元。
+Check `discovery.walk`. Defaults: **two hops upstream and up to 12 additional events**, excluding specified events. Prioritize writes at sampled points, then prior target contents, depth, and other inputs. Keep separate writes for different positions. Match `candidates[].bound_output` to real outputs and read `stops` for stopping reasons. `hop` measures distance from a specified event, not confidence.
 
-## 只找一层候选时
+The default `--max-queries 256` covers **all new queries** in this walk, including specified events, bindings, tool listings, each resource, and every continuation page. A combined binding and stage texture query counts once. Batch items count individually, failures count, and cache hits do not. Check `spent / limit` in the receipt or `discovery.walk.query_budget`. When `limited=true`, `skipped` lists omissions by tool. Locate the EID/RID in `stops` and narrow `--hops`, `--max-events`, or input scope first. For follow-ups, reuse the cache with a new output filename. `cache.requests` counts actual round trips.
 
-例中数字只示范语法。已知 EID 可直接查；有同一捕获的 scan 索引时把它放在捕获路径之后。
+When the GUI lists `inspect_texture_usage`, queries for the same RID at one hop share the latest observation point; each `follow[].uses` is then cut off at its own EID. Offset pagination (128 entries per page) requires schema support for `timeline_only`. Older bridges resume by EID, preserving distinct uses at the same EID. Without the tool, draw searches and known bindings still work. Old tool listings are not cached indefinitely, so the same directory can retry automatically after a service upgrade. Check `usage_complete` and `usage_error` and state any gaps. `version_eid` suggests the latest possible write; it cannot replace pixel, version, or read evidence.
+
+## Follow a write downstream
+
+For “Who used this resource later?” follow usage records forward from the version at the specified write. Verify sampling, read ranges, and channels at actual consumer stages and slots. Overwrites, clears, and copies can change versions; partial writes affect only some positions. Label consumers identified only by usage as candidates. Do not chain every call sharing an RID.
+
+## Copies and breaks in history
+
+At Clear or Discard, check coverage before assuming earlier draws survived. At Copy or Resolve, specify a candidate source with `--copy-source "ResourceId::35"`.
+
+An empty draw list from `find_draws_by_resource` does not rule out writes. First locate writes in pixel history. If the GUI supports a usage timeline, prefer `inspect --upstream` with `--copy-source` to check both ends of a copy. If usage records are still missing and the user permits headless replay, explicitly open a separate `backend="headless"` handle through the same MCP for the same path. Verify capture, event, and resource identifiers, then:
+
+1. Call `list_backend_tools` with that handle. If it lists `get_resource_usage`, follow the actual schema: `call_backend_tool(capture_id=handle, tool_name="get_resource_usage", arguments={"resourceId":"ResourceId::…"})`.
+2. Match CopyDst / CopySrc or corresponding Resolve entries with the same eventId on destination and candidate source. Check dimensions, subresources, and contents, then continue from the prior valid source write. A barrier is not a draw. Similar colors alone do not confirm a copy. Release this extra handle afterward.
+
+If restricted to headless mode, use only supported queries. Distinguish declarations from actual bindings and identify specific missing capabilities for pixel history, source, or interactive reports. The scripts require the GUI and never switch backends automatically.
+
+## Stencil can change with read-only depth
+
+Suppose a draw disables depth writes but changes stencil at one point on the same depth/stencil attachment (DSV) from 3 to 2. The next draw tests Equal there with reference 2 and read mask 0xFF. The old 3 would fail and the actual pre-test 2 passes. Matching fragment records confirm the stencil dependency. This conclusion fails if the mask removes changed bits, the comparison always passes, face rules differ and orientation is unknown, or unknown values such as -2 appear. Treat intervening unknowns as incomplete evidence, not presumed overwrites.
+
+For a requested source with relevant pixel receipts but missing test configuration, automatic reports call `diagnose_draw` as needed. To check only one draw's DSV state:
 
 ```powershell
-python -B -X utf8 "<工具>" inspect "<场景.rdc>" --eids 48 --follow -o "<输出>/join.json"
+python -B -X utf8 "<tool>" inspect "<capture>" --eids 48 --diagnose -o "<out>/tests-48.json"
 ```
 
-看 `actions[].follow`。每项给出 RID、用途和较早候选 EID。按影响目标的可能性处理：
+This checks the same attachment for a single draw with a DSV bound, without exporting images or repeating pixel queries. Inspect `diagnosis`, `bound.depth_state`, and `bound.stencil_state`. Windows without `draw_diagnostics_v1` retain the original bindings. Note gaps when diagnostics are missing, contradict bindings, or refer to another generation. Configuration shows permitted operations; fragments show actual changes.
 
-| 观察到的状态 | 下一步 | 排除错误解释 |
+## Find candidates one hop away
+
+Use a known EID directly. If you have a scan index for the same capture, place it after the capture path. Numbers illustrate syntax.
+
+```powershell
+python -B -X utf8 "<tool>" inspect "<capture>" --eids 48 --follow -o "<out>/join.json"
+```
+
+Each `actions[].follow` entry gives an RID, purpose, and earlier candidate EIDs. Prioritize likely effects on the target:
+
+| Observation | Next check | Pitfall |
 |---|---|---|
-| Shader 输入 | 查实际槽位、采样坐标/元素、分支和之前的生产事件 | 绑定不等于取样；同 RID 不同 mip、层、时间不是同一份内容 |
-| 混合、逻辑运算、写掩码或局部覆盖 | 核对目标在调用前的内容，分别看改变和保留的位置 | 当前输出可能保留底图；不能只追新叠加层 |
-| 深度/模板测试、丢弃或零颜色变化 | 查测试、写使能和失败记录，回看更早的深度/模板写入 | 无色差可能是被拒绝、同值写入或仅改了其他通道 |
-| UAV、间接参数、Copy / Resolve | 找准确的前后版本、访问范围及消费事件 | UAV 可能只写。屏障、相邻事件和上一次管线都不能证明来源 |
+| Shader input | Actual slot, sample coordinates or elements, branch, earlier producer | Binding does not prove sampling. Mip, layer, or time can change contents at one RID. |
+| Blending, logic operations, write masks, or partial coverage | Compare prior contents at changed and preserved positions | The output can retain the background. Trace more than the overlay. |
+| Depth/stencil tests, discard, or unchanged color | Tests, write enables, failures, earlier depth/stencil writes | Rejection, same-value writes, or changes to other channels may explain no color difference. |
+| UAV, indirect arguments, Copy / Resolve | Exact versions before and after, access range, consumer | UAVs may be write-only. Barriers, nearby events, and prior pipeline state do not prove origin. |
 
-`inspect --follow` 不递归回放候选。可在后面列出关心的输入 RID，减少材质查询；原颜色、深度/模板和 UAV 目标仍列出。默认查所有已绑定阶段的纹理；缓冲区要对照实际资源和字节偏移，摘要可见的缓冲区可显式给 RID。核对 `usage_errors`、`incomplete_stages` 与 `truncated_fields`。
+`inspect --follow` does not recursively replay candidates. List input RIDs after the flag to limit material queries. Prior color, depth/stencil, and UAV targets remain listed. By default it queries textures for all bound stages. Match buffers to actual resources and byte offsets; explicitly supply RIDs for buffers visible in the summary. Check `usage_errors`, `incomplete_stages`, and `truncated_fields`.
 
-仅在要求遍查上游时使用 `report --auto-sources`。它按有效的独立混合状态筛掉不需要旧颜色的分支，仍逐个检查 MRT 写入。显式 `links` / `boundaries` 与同 RID 的其他读取用途不被筛掉。完整时间线证明帧内只读的输入可在外部输入处结束，不生成虚构的上游事件。
+Use `report --auto-sources` only for requested exhaustive upstream tracing. It uses effective independent blending state to exclude branches not needing prior color, still checking MRT writes individually. Explicit `links` / `boundaries` and other read purposes for the same RID remain. When a complete timeline establishes a read-only input throughout the frame, stop at the external input instead of inventing a producer.
 
-**找漏掉的并行路径。** 对照 `discovery.indexed_matches`（相同索引数和实例数）、`shader_matches`（已知绑定中同阶段同程序）与资源使用记录。挑关键候选做普通精查。网格可比对索引、实例、变换后位置、剔除方向；全屏或计算工作比对资源版本、访问范围与代码。相同计数、同 Shader 或同深度目标都不能直接变成箭头。
+**Look for missed parallel paths.** Compare `discovery.indexed_matches` (same index and instance counts), `shader_matches` (same stage and program in known bindings), and usage records. Inspect key candidates normally. For meshes, compare indices, instances, transformed positions, and culling direction. For fullscreen or compute work, compare versions, access ranges, and code. Matching counts, shader, or depth target alone never establishes a dependency.
 
 ```powershell
-python -B -X utf8 "<工具>" inspect "<场景.rdc>" --eids 17 31 42 -o "<输出>/candidates.json"
-python -B -X utf8 "<工具>" inspect "<场景.rdc>" --eids 48 --reuse "<输出>/candidates.json" --follow "ResourceId::77" -o "<输出>/join-refined.json"
+python -B -X utf8 "<tool>" inspect "<capture>" --eids 17 31 42 -o "<out>/candidates.json"
+python -B -X utf8 "<tool>" inspect "<capture>" --eids 48 --reuse "<out>/candidates.json" --follow "ResourceId::77" -o "<out>/join-refined.json"
 ```
 
-**候选为空或时间对不上时：** GUI 的 `find_draws_by_resource` 翻完页也可能漏掉 Dispatch。对消费者读取的纹理坐标查 `pixel_history`。如果有 `directShaderWrite`，核对该事件的 UAV、写入坐标和前后值，再看消费者的 Load 或采样。若不支持历史，沿已查事件的 `bound.next_uses` 找线索，或只查可疑区间的 Dispatch。用 `--reuse` 或带绑定的索引把已查写入加入候选。复制、清除、历史帧按 [断点处理](#复制和历史断点) 核实。
+**When candidates are missing or timing conflicts:** Even fully paginated GUI `find_draws_by_resource` results may omit dispatches. Query `pixel_history` at texture coordinates read by the consumer. For `directShaderWrite`, check the event's UAV, write coordinates, and before/after values, then inspect the consumer's Load or sample. Without history support, follow `bound.next_uses` from inspected events or query dispatches only in the suspect interval. Include known writes with `--reuse` or an index containing bindings. Verify copies, clears, and prior frames as [breaks in history](#copies-and-breaks-in-history).
 
-## 用反例决定是否收工
+## Test counterexamples before stopping
 
-1. 在**最早声称产生现象的事件之前**，检查相关目标已有的颜色、深度或数据。若同一特征更早就出现，转到那条资源分支；图像内容未定义或属于帧前输入时，明确停止位置。无需追到整张图全黑。
-2. 在消费点复核：上游变化是否被读到、通过测试并保留至观察点？例如两个相邻像素一个在合成时改变、另一个早已存在，就必须解释两条路径。仅在中间图出现的变化不能称为最终贡献。
-3. 在 [报告](report.md) 里默认用 `--auto-io`。具体的结论用 `links[].proof` 指向实际回执和坐标；只有明确停止的分支才填 `boundaries`。同一 RID 的不同位置可以来自不同事件。图外生产者可作为依据；只有需要读者跳转查看的关键事件才加入图中。
+1. Check existing color, depth, or data **before the earliest event claimed to produce the effect**. If the feature already existed, follow that resource branch. State where you stop for undefined contents or pre-frame inputs. No need to trace back to a completely black image.
+2. Verify at the consumer: was the upstream change read, did it pass tests, and did it survive to observation? If one pixel changed during composition while its neighbor was already present, explain both paths. A change seen only in an intermediate is not a final contribution.
+3. Default to `--auto-io` in [reports](report.md). Point `links[].proof` at actual receipts and coordinates for specific claims. Use `boundaries` only for explicitly terminated branches. Different positions in one RID can come from different events. Off-graph producers can support claims; add only key events readers need to visit.

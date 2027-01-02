@@ -1,6 +1,7 @@
 """Bounded discovery. Only checked evidence can turn a candidate into a report link."""
 from collections import defaultdict
 
+from language import tr
 from attachments import color_target, comparison_name, has_stencil, stencil_may_write
 from fusion import FusionError, usage_pages
 from evidence import USAGE, verify
@@ -17,25 +18,25 @@ def local_answer(bound, rid, use):
     """A disabled test or blend cannot need a previous writer. Wrong roles are not negative evidence."""
     if use in ("depth", "stencil"):
         if rid != bound.get("depth"):
-            return "open", "该资源不是本次绘制的深度 / 模板附件"
+            return "open", tr("This resource is not the draw’s depth/stencil attachment", "该资源不是本次绘制的深度 / 模板附件")
         state = bound.get(use + "_state") or {}
         if use == "stencil" and not has_stencil(bound):
-            return "excluded", "该附件不含模板分量"
+            return "excluded", tr("This attachment has no stencil component", "该附件不含模板分量")
         if state.get("enabled") is False:
-            return "excluded", USAGE[use] + "已关闭"
+            return "excluded", USAGE[use] + tr(" disabled", "已关闭")
         func = comparison_name(state.get("func"))
         if use == "depth" and func in ("AlwaysTrue", "Never"):
-            return "excluded", f"深度比较为 {func}，结果不依赖旧深度值"
+            return "excluded", tr(f"Depth comparison is {func}; the result does not depend on the previous depth", f"深度比较为 {func}，结果不依赖旧深度值")
     elif use == "blend":
         slots = [int(s) for s, r in bound.get("rt_slots", {}).items() if r == rid]
         if not slots:
-            return "open", "未找到对应的颜色附件槽位"
+            return "open", tr("No matching color attachment slot", "未找到对应的颜色附件槽位")
         if all(color_target(bound, s).get("enabled") is False or color_target(bound, s).get("write_mask") == 0
                for s in slots):
-            return "excluded", "对应颜色附件的混合或写入已关闭"
+            return "excluded", tr("Blending or writes are disabled for the matching color attachment", "对应颜色附件的混合或写入已关闭")
     elif not any(t["rid"] == rid and t["usage"] == "srv"
                  for p in bound.get("stage_textures", {}).values() for t in p["textures"]):
-        return "open", "未找到该资源的着色器读取槽位"
+        return "open", tr("No shader read slot found for this resource", "未找到该资源的着色器读取槽位")
 
 
 def branches(bound, inputs):
@@ -53,22 +54,22 @@ def branches(bound, inputs):
     # A binding summary may also contain buffers absent from the texture list.
     for rid in bound["textures"]:
         if rid in inputs and rid not in roles:
-            roles[rid].append("输入绑定")
+            roles[rid].append(tr("Input binding", "输入绑定"))
     for slot, rid in bound.get("rt_slots", {}).items():
         target = color_target(bound, int(slot))
         blended = target.get("enabled") or target.get("logic_enabled")
-        roles[rid].append(f"RT{slot} " + ("混合前" if blended else "原内容"))
+        roles[rid].append(f"RT{slot} " + (tr("before blending", "混合前") if blended else tr("previous contents", "原内容")))
     for rid in bound["rt"]:
         if not any(label.startswith("RT") for label in roles[rid]):
-            roles[rid].append("颜色目标原内容")
+            roles[rid].append(tr("Previous color target contents", "颜色目标原内容"))
     if bound.get("depth"):
         state = bound.get("depth_state") or {}
         test = state.get("func") if state.get("enabled") else None
-        roles[bound["depth"]].append(f"深度测试 {test}" if test else "深度 / 模板附件")
+        roles[bound["depth"]].append(tr(f"Depth test: {test}", f"深度测试 {test}") if test else tr("Depth / Stencil attachment", "深度 / 模板附件"))
         if (bound.get("stencil_state") or {}).get("enabled") is True:
-            roles[bound["depth"]].append("模板测试")
+            roles[bound["depth"]].append(tr("Stencil test", "模板测试"))
     for rid in uavs:
-        roles[rid].append("UAV 原内容")
+        roles[rid].append(tr("Previous UAV contents", "UAV 原内容"))
     return roles
 
 
@@ -90,9 +91,10 @@ def binding_gaps(bound):
     for stage in bound["shaders"]:
         packet = bound.get("stage_textures", {}).get(stage)
         if not packet or not packet["complete"] or packet.get("errors"):
-            gaps.append(f"{stage.upper()} 纹理槽未查全")
-    for key, message in (("out_rt", "颜色附件未查全"), ("out_uav", "UAV 摘要截断，需另查缓冲区"),
-                         ("in_tex", "输入摘要截断，需另查缓冲区")):
+            gaps.append(tr(f"Incomplete {stage.upper()} texture slots", f"{stage.upper()} 纹理槽未查全"))
+    for key, message in (("out_rt", tr("Incomplete color attachments", "颜色附件未查全")), ("out_uav",
+        tr("Truncated UAV summary; inspect buffers separately", "UAV 摘要截断，需另查缓冲区")),
+                         ("in_tex", tr("Truncated input summary; inspect buffers separately", "输入摘要截断，需另查缓冲区"))):
         if key in bound.get("truncated_fields", ()):
             gaps.append(message)
     return gaps
@@ -127,15 +129,15 @@ def frame_input(row, branch):
 
 def _open_reason(row, branch):
     if branch.get("error") or branch.get("usage_error"):
-        return "使用记录不完整：" + str(branch.get("error") or branch["usage_error"])[:180]
+        return tr("Incomplete usage history: ", "使用记录不完整：") + str(branch.get("error") or branch["usage_error"])[:180]
     why = next((s["reason"] for s in row.get("stops", ()) if s.get("rid") == branch["rid"]), None)
     if why:
         return why
     if not branch.get("usage_complete"):
-        return "没有完整的资源时间线，不能确定来自哪一次写入"
+        return tr("Cannot identify the writer without a complete resource timeline", "没有完整的资源时间线，不能确定来自哪一次写入")
     if not branch.get("candidates"):
-        return "在现有记录中找不到更早的写入"
-    return "有候选写入，但缺少能把该版本连到本次读取的像素证据"
+        return tr("No earlier write in the available history", "在现有记录中找不到更早的写入")
+    return tr("Possible writer found, but no pixel evidence links that version to this read", "有候选写入，但缺少能把该版本连到本次读取的像素证据")
 
 
 async def follow(query, rows, inputs, known, *, incomplete_roots=False, requested=None):
@@ -168,10 +170,10 @@ async def follow(query, rows, inputs, known, *, incomplete_roots=False, requeste
     by_geometry = defaultdict(set)
     usages, issues = await usage_pages(query, limits)
     for rid in sorted(missing):
-        issues[rid] = "入口绑定不完整，无法确认该输入"
+        issues[rid] = tr("Cannot verify this input with incomplete bindings", "入口绑定不完整，无法确认该输入")
     for rid, usage in usages.items():
         if not usage["complete"]:
-            issues[rid] = "资源使用记录不完整"
+            issues[rid] = tr("Incomplete resource usage history", "资源使用记录不完整")
         for item in usage["items"]:
             if not target_use(item):
                 continue
@@ -234,7 +236,7 @@ def review_sources(node, row, work=None, traces=None, *, proposals=(), anchors=N
         producer = (work or {}).get(origin)
         status, reason, reference = verify(link, row or {"eid": node["eid"]}, producer,
                                            branch, traces or {}, rid in known_outputs(producer or {}))
-        check = dict(rid=rid, roles=branch.get("roles", ["上游"]), source=origin, status=status,
+        check = dict(rid=rid, roles=branch.get("roles", [tr("Upstream", "上游")]), source=origin, status=status,
                      reason=reason, reference=reference, explanation="" if automatic else link["why"])
         if link.get("proof"):
             check["use"] = link["proof"]["use"]
@@ -259,7 +261,7 @@ def review_sources(node, row, work=None, traces=None, *, proposals=(), anchors=N
             verified[origin, rid][reason] = None
     node["links"] = []
     for (origin, rid), reasons in verified.items():
-        edge = {"from": origin, "rid": rid, "why": "；".join(reasons)}
+        edge = {"from": origin, "rid": rid, "why": tr("; ", "；").join(reasons)}
         matches = [p for (src, r, _), p in proofs.items() if src == origin and r == rid]
         if matches:
             edge["proof"] = matches[0]  # Additional witnesses remain in checks.
@@ -290,7 +292,7 @@ def review_sources(node, row, work=None, traces=None, *, proposals=(), anchors=N
             continue
         reason = stops.get(rid) or check.get("reason")
         if external and not reason:
-            reason = "本帧截至此事件只见读取，未见写入；作为外部输入，不推断帧前来源。"
+            reason = tr("Only reads appear in this frame through this event. Treat as an external input; its pre-frame origin is unknown.", "本帧截至此事件只见读取，未见写入；作为外部输入，不推断帧前来源。")
         checks.append(dict(check, rid=rid, roles=branch["roles"], candidates=branch["candidates"],
                            status="boundary" if external or rid in stops else "open", external=external,
                            reason=reason or _open_reason(row, branch), error=bool(branch.get("error"))))

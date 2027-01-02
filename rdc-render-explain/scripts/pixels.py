@@ -2,12 +2,20 @@
 from collections import defaultdict
 from math import isclose
 
-FAILURES = {
-    "backfaceCulled": "背面剔除", "depthClipped": "深度裁剪", "viewClipped": "视口裁剪",
-    "scissorClipped": "剪裁测试", "sampleMasked": "采样掩码", "shaderDiscarded": "Shader 丢弃",
-    "depthTestFailed": "深度测试失败", "stencilTestFailed": "模板测试失败",
-    "depthBoundsFailed": "深度范围测试失败", "predicationSkipped": "条件执行跳过",
-}
+from language import Labels
+
+FAILURES = Labels({
+    "backfaceCulled": ("Back-face culling", "背面剔除"),
+    "depthClipped": ("Depth clipping", "深度裁剪"),
+    "viewClipped": ("Viewport clipping", "视口裁剪"),
+    "scissorClipped": ("Scissor test", "剪裁测试"),
+    "sampleMasked": ("Sample mask", "采样掩码"),
+    "shaderDiscarded": ("Shader discard", "Shader 丢弃"),
+    "depthTestFailed": ("Depth test failed", "深度测试失败"),
+    "stencilTestFailed": ("Stencil test failed", "模板测试失败"),
+    "depthBoundsFailed": ("Depth bounds test failed", "深度范围测试失败"),
+    "predicationSkipped": ("Skipped by predication", "条件执行跳过"),
+})
 
 
 def failed(fragment):

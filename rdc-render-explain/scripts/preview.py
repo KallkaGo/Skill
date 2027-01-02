@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 
+from language import report_language, tr
 from rdc import PICTURE_CHANNELS, encoded, render
 from readings import reader_spec
 
@@ -38,9 +39,9 @@ def review_legacy_links(node):
     node["checks"] = [c for c in node.get("checks", []) if c["status"] != "linked"]
     for link in node["links"]:
         rid = link["rid"]
-        node["checks"].append(dict(rid=rid, roles=old.get(rid, {}).get("roles", ["上游"]),
+        node["checks"].append(dict(rid=rid, roles=old.get(rid, {}).get("roles", [tr("Upstream", "上游")]),
                                    source=link["from"], status="open", explanation=link["why"],
-                                   reason="旧报告没有可核对的写入和使用回执"))
+                                   reason=tr("This older report has no verifiable write and usage records.", "旧报告没有可核对的写入和使用回执")))
     node["links"] = []
 
 
@@ -102,8 +103,10 @@ def pack(pages, output, *, compact=False):
         data = extract(path)
         if data["mode"] in reports or (reports and data["capture"] != next(iter(reports.values()))["capture"]):
             raise ValueError("Use one report per mode from the same capture")
-        for node in data["nodes"]:
-            prepare_reader_node(node)
+        # Reports generated before language support always used Chinese.
+        with report_language(data.get("lang", "zh")):
+            for node in data["nodes"]:
+                prepare_reader_node(node)
         if compact:
             compact_images(data)
         for image in data["images"].values():
@@ -155,7 +158,9 @@ def write_bundle(reports, textures, output):
         if mode in reports and reports[mode] is not primary:
             obj = json.dumps(reader_spec(reports[mode]), ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c")
             tags.append(f'<script id="{key}" type="application/json">{obj}</script>')
-    page = render(primary, combined=len(reports) > 1).replace("script-src 'unsafe-inline'", "script-src 'self' 'unsafe-inline'", 1)
+    with report_language(primary.get("lang", "zh")):
+        page = render(primary, combined=len(reports) > 1)
+    page = page.replace("script-src 'unsafe-inline'", "script-src 'self' 'unsafe-inline'", 1)
     page = page.replace(TAG, "\n".join(tags)+"\n"+TAG, 1)
     (output / "index.html").write_text(page, encoding="utf8")
     print(json.dumps(dict(directory=str(output), modes=list(reports), textures=len(textures),

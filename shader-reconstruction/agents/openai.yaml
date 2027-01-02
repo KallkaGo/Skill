@@ -1,4 +1,4 @@
 interface:
-  display_name: "Shader 重建"
-  short_description: "从捕获字节码重建 HLSL，并整理成可追溯的阶段代码"
-  default_prompt: "用 $shader-reconstruction 重建这个 Shader，并给我可核对到原始指令的阶段阅读版。"
+  display_name: "Shader Reconstruction"
+  short_description: "Reconstruct readable HLSL with references to the original"
+  default_prompt: "Use $shader-reconstruction to reconstruct this shader and explain the key calculations with references to the original instructions."

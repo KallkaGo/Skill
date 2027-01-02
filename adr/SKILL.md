@@ -1,43 +1,45 @@
 ---
 name: adr
-description: 仅在用户手动调用 $adr 时，把当前对话中已确定的决策及其理由写入目标项目的 docs/adr/，每个主题只维护一份文档。
+description: Record a settled decision and its rationale from the current conversation in the target project's docs/adr/ directory. Maintain one document per topic. Use only when the user explicitly invokes $adr.
 ---
 
-# 记录一项决策
+# Record a decision
 
-仅响应用户本次明确的 `$adr` 调用。平时不主动记录或提醒。讨论用法、引用示例或要求预览时不写文件。
+Write only in response to an explicit `$adr` invocation in the current request. Do not record decisions proactively or remind the user to do so. Discussions of the skill, quoted examples, and preview requests do not authorize file writes.
 
-## 选取内容
+## Choose one decision
 
-- 用户指定主题时只处理该主题。单独调用时，提取最近讨论中明确敲定的一项决策。
-- 有多个候选且指向不清、尚未决定或缺少理由时，先问清缺失的信息，暂停写入。
-- 只写已确认的选择和理由。代价、放弃的方案或重新评估的条件仅在对话中提到且有用时补充。不要把任务清单、讨论过程或猜测写进去。
+- If the user names a topic, handle only that topic. For a bare `$adr`, take the most recent clearly settled decision from the discussion.
+- If several decisions could be meant, the choice is still open, or the rationale is missing, ask for the missing information before writing.
+- Record only the confirmed choice and reasons. Include trade-offs, rejected alternatives, or conditions for revisiting the decision only when discussed and useful. Omit task lists, the discussion transcript, and speculation.
 
-## 按主题保存
+## Keep one document per topic
 
-在目标项目根目录的 `docs/adr/` 中，按决策要解决的问题查找文档。同一主题始终沿用原路径。只与文首的当前结论和理由比较，换个说法不算新理由。
+Look in `docs/adr/` at the root of the target project. Match by the problem being decided, not by the solution or the language used to describe it. Reuse the same path for the same topic. Compare only the current decision and rationale at the top of the document. A translation or paraphrase is not a new reason.
 
-- 新主题：按需创建目录，新建 `<topic>.md`。文件名只写主题，用简短的英文 `kebab-case`（小写字母、数字和短横线），不用拼音、结论、`adr-` 前缀、流水号或日期。不同主题重名时，用适用范围区分。
-- 结论不变，理由均已记录：不写入。
-- 结论不变，有新理由：只把已确认的新理由补入正文，保留原有理由和日期。
-- 结论改变：将原日期、原结论和当时的理由压缩成一条，追加到文末的「变更记录」，保留已有历史。再更新文首的标题、日期和正文，说明新结论及变更原因。
+- **New topic:** Create the directory if needed and write `<topic>.md`. Use a short English topic in lowercase `kebab-case` (letters, digits, and hyphens). Omit pinyin, the chosen solution, an `adr-` prefix, sequence numbers, and dates. Distinguish unrelated topics with the same name by scope.
+- **Same decision, no new reasons:** Leave the file untouched.
+- **Same decision, new reasons:** Add only the newly confirmed reasons to the body. Keep the existing reasons and date.
+- **Changed decision:** Append one concise entry with the previous date, decision, and reasons to the change history at the end. Preserve earlier entries. Update the title, date, and body at the top to explain the new decision and why it changed.
 
-以上情况都返回该主题的文件路径。
+Return the document path in all four cases.
 
-## 文档格式
+## Write for the project
 
-标题和正文用中文。标题写明当前结论，下方标注决策日期（未知时用记录日期），正文用一小段话说明理由。仅在结论首次改变时创建「变更记录」章节。
+Use the language the user requests for the document. Otherwise, follow the existing document or project convention, falling back to the user's language for a new record. Preserve existing history and reuse its heading rather than creating a second section in another language.
 
-例如，从 SQLite 改用 PostgreSQL 后，`docs/adr/local-storage.md` 的内容如下：
+State the current decision in the title. Put the decision date below it, using the recording date if the decision date is unknown. Explain the rationale in one short paragraph. Add a localized **Change history** section only when the decision first changes.
+
+For example, after switching from SQLite to PostgreSQL, `docs/adr/local-storage.md` might read:
 
 ```markdown
-# 本地存储采用 PostgreSQL
+# Use PostgreSQL for local storage
 
 2026-12-28
 
-多人协作需要支持并发写入，因此从 SQLite 迁移至 PostgreSQL。
+We switched from SQLite to PostgreSQL because collaboration requires concurrent writes.
 
-## 变更记录
+## Change history
 
-- 2026-10-12：采用 SQLite，满足离线运行和零配置部署的需求。
+- 2026-10-12: Chose SQLite for offline operation and zero-configuration deployment.
 ```

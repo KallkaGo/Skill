@@ -3,6 +3,7 @@ import base64
 import re
 from collections import defaultdict
 
+from language import tr
 from draw_io import constant_extent, constant_lane, constant_layout, constant_registers, lane_offset
 from fusion import (FusionError, QueryLimit, SessionFailure, StaleEvidence, UNSUPPORTED,
                     binding_packet, read_many, unwrap)
@@ -14,13 +15,13 @@ _BOUND = ("rid", "descriptorType", "arrayElement", "byteOffset", "byteSize", "bu
 def _reflection(packet, stage, sid):
     if (packet.get("stage") != stage or packet.get("shader_id") != sid
             or (packet.get("shader") or {}).get("sid") != sid):
-        raise ValueError("阶段或 Shader 不匹配")
+        raise ValueError(tr("Stage or shader mismatch", "阶段或 Shader 不匹配"))
     descriptors = packet["bindings"]["cbv"]
     blocks = packet["cbufs"]
     if (not isinstance(descriptors, list) or not isinstance(blocks, list)
             or packet["bind"]["cbv"] != len(blocks)
             or any(not isinstance(d, dict) or type(d.get("slot")) is not int for d in descriptors + blocks)):
-        raise ValueError("常量绑定或反射不完整")
+        raise ValueError(tr("Incomplete constant bindings or reflection", "常量绑定或反射不完整"))
     return descriptors, blocks
 
 
@@ -45,10 +46,10 @@ def _bytes(packet, args, size):
     if (packet.get("rid") != args["resource_id"] or packet.get("offset") != args["offset"]
             or packet.get("buffer_length") != size
             or any(packet.get(k) != length for k in ("length", "returned_bytes", "requested_length"))):
-        raise ValueError("缓冲区标识、范围或返回长度不匹配")
+        raise ValueError(tr("Buffer ID, range or returned length mismatch", "缓冲区标识、范围或返回长度不匹配"))
     data = base64.b64decode(packet["base64"], validate=True)
     if len(data) != length:
-        raise ValueError("缓冲区字节不完整")
+        raise ValueError(tr("Incomplete buffer data", "缓冲区字节不完整"))
     return data
 
 
@@ -58,7 +59,7 @@ async def _read(query, tool, requests):
         chunk = requests[i:i+16]
         if tool in getattr(query, "unsupported", ()):
             for args in chunk:
-                yield args, None, f"当前回放不支持 {tool}"
+                yield args, None, tr(f"This replay does not support {tool}", f"当前回放不支持 {tool}")
             continue
         async for args, item in read_many(query, tool, chunk):
             try:
@@ -78,7 +79,7 @@ async def _read(query, tool, requests):
                     query.unsupported.add(tool)
                 if exc.code in ("INCOMPLETE", "WRONG_EVENT") and getattr(query, "cache", None):
                     query.cache.invalidate(tool, args)
-                reason = "达到查询上限" if isinstance(exc, QueryLimit) else f"{tool} 读取失败（{exc.code or '未知错误'}）"
+                reason = tr("Query limit reached", "达到查询上限") if isinstance(exc, QueryLimit) else tr(f"{tool} read failed ({exc.code or 'unknown error'})", f"{tool} 读取失败（{exc.code or '未知错误'}）")
                 yield args, None, reason
             else:
                 yield args, packet, None
@@ -145,7 +146,7 @@ async def collect_constants(query, rows, programs):
             try:
                 reflection = _reflection(packet, stage, sid)
             except (KeyError, TypeError, ValueError, AttributeError):
-                error = "反射缺失或与本次 Shader 不符"
+                error = tr("Reflection missing or does not match the bound shader", "反射缺失或与本次 Shader 不符")
         if error:
             result["gaps"].append(f"{stage.upper()} {error}")
             if packet is not None and (cache := getattr(query, "cache", None)):
@@ -159,9 +160,9 @@ async def collect_constants(query, rows, programs):
                 size = bound.get("blockByteSize") if bound else None
                 declared = 16 * block["count"]
                 if type(size) is int and size != declared:
-                    result["gaps"].append(f"{label} HLSL 声明 {declared} 字节，反射块 {size} 字节，不能按此布局取值")
+                    result["gaps"].append(tr(f"{label}: HLSL declares {declared} bytes but reflection reports {size}. Cannot read values using this layout.", f"{label} HLSL 声明 {declared} 字节，反射块 {size} 字节，不能按此布局取值"))
                 else:
-                    result["gaps"].append(f"{label} 绑定不唯一、未绑定或大小与声明不符")
+                    result["gaps"].append(tr(f"{label}: ambiguous or missing binding, or size mismatch with the declaration", f"{label} 绑定不唯一、未绑定或大小与声明不符"))
                 continue
             record = dict(stage=stage, sid=sid, slot=slot, bound=bound, lanes={})
             result["blocks"].append(record)
@@ -169,7 +170,7 @@ async def collect_constants(query, rows, programs):
             for key in refs:
                 line = lane_offset(key) // 16 * 16
                 if line + 16 > extent:
-                    result["gaps"].append(f"{label} 部分引用超出绑定范围")
+                    result["gaps"].append(tr(f"{label}: some references exceed the bound range", f"{label} 部分引用超出绑定范围"))
                     continue
                 offsets[bound["byteOffset"] + line].append((record, key))
 
@@ -184,9 +185,9 @@ async def collect_constants(query, rows, programs):
             try:
                 data = _bytes(packet, args, size)
             except (KeyError, TypeError, ValueError):
-                error = "缓冲区标识或原始字节不匹配"
+                error = tr("Buffer ID or raw bytes do not match", "缓冲区标识或原始字节不匹配")
         if error:
-            results[str(eid)]["gaps"].append(f"{rid} 字节 {start}–{end-1}：{error}")
+            results[str(eid)]["gaps"].append(tr(f"{rid} bytes {start}–{end-1}: {error}", f"{rid} 字节 {start}–{end-1}：{error}"))
             if packet is not None and (cache := getattr(query, "cache", None)):
                 cache.invalidate("get_buffer_contents", args)
             continue

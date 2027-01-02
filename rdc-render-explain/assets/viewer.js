@@ -1,5 +1,30 @@
 "use strict";
 const $ = id => document.getElementById(id);
+const chinese=document.documentElement.lang.startsWith("zh");
+const tr=(en,zh)=>chinese?zh:en;
+const listSeparator=tr(", ","、");
+const quantity=(n,noun,zh)=>n.toLocaleString(document.documentElement.lang)+tr(" "+noun+(n===1?"":"s"),zh);
+function storyText(parts,zhSeparator=""){
+  // An auto-generated result may start with the preceding sentence’s period.
+  return parts.reduce((text,part)=>{
+    if(!text||!part)return text||part;
+    if(/^[.,;:!?。，；：！？]/.test(part))return text.trimEnd()+part;
+    return text+tr(" ",zhSeparator)+part;
+  },"");
+}
+if(chinese){
+  // Translate only marked template labels, before inserting icons or capture data.
+  for(const root of [document,$("bufferArt").content]){
+    for(const item of root.querySelectorAll("[data-zh]")){
+      const label=[...item.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());
+      label.nodeValue=item.dataset.zh;
+    }
+    for(const attr of ["title","aria-label","placeholder"]){
+      const key="data-zh-"+attr;
+      for(const item of root.querySelectorAll("["+key+"]"))item.setAttribute(attr,item.getAttribute(key));
+    }
+  }
+}
 const reports={focus:JSON.parse($("report").textContent)};
 if($("frameData"))reports.frame=JSON.parse($("frameData").textContent);
 if($("quickData"))reports.quick=JSON.parse($("quickData").textContent);
@@ -48,7 +73,7 @@ for(const item of document.querySelectorAll("[data-icon]"))item.prepend(icon(ite
 function setTheme(dark){
   document.documentElement.dataset.theme=dark?"dark":"light";
   $("theme").replaceChildren(icon(dark?"sun":"moon"));
-  $("theme").title=dark?"切换到浅色":"切换到深色";
+  $("theme").title=dark?tr("Switch to light mode","切换到浅色"):tr("Switch to dark mode","切换到深色");
   $("theme").setAttribute("aria-label",$("theme").title);
   if(!$("overview").hidden)chart.draw();
 }
@@ -97,7 +122,7 @@ function notify(message) {
   clearTimeout(timer); timer=setTimeout(()=>$("status").hidden=true,3500);
 }
 function save(blob,name) {
-  if(!blob) return notify("生成失败，请缩小图片后重试");
+  if(!blob) return notify(tr("Export failed. Try a smaller image.","生成失败，请缩小图片后重试"));
   const link=document.createElement("a");link.href=URL.createObjectURL(blob);
   link.download=name; link.click(); setTimeout(()=>URL.revokeObjectURL(link.href),10000);
 }
@@ -110,7 +135,7 @@ const isMatch=(s,n,v)=>s&&s.eid===n.eid&&s.rid===v.rid&&s.flipY===!!v.flipY;
 const chapterBadge=ch=>{
   if(!ch)return "";
   const m=/^\s*(\d+)\b/.exec(ch);
-  return m?m[1]+"章":ch.slice(0,6);
+  return m?tr("Ch. "+m[1],m[1]+"章"):ch.slice(0,6);
 };
 function followResources(stage,rids){
   for(const rid of rids){
@@ -118,19 +143,22 @@ function followResources(stage,rids){
     if(index>=0)return choose(stage,index);
   }
   choose(stage);
-  if(rids.length)notify("已到 E"+stage.eid+"，"+rids.map(short).join("、")+" 在此阶段没有预览");
+  if(rids.length){
+    const names=rids.map(short).join(listSeparator);
+    notify(tr(`At E${stage.eid}, no preview for ${names}`,`已到 E${stage.eid}，${names} 在此阶段没有预览`));
+  }
 }
 let chapterList=[], chapterMap=new Map(), hasChapters=false, showAllStages=false, renderedChapter=null;
 let relCollapsed=false, relExpanded=new Set();
 
 async function copyLocation(text,box){
   box.hidden=true;
-  try{await navigator.clipboard.writeText(text);notify("已复制定位")}
+  try{await navigator.clipboard.writeText(text);notify(tr("Location copied","已复制定位"))}
   catch{
     box.textContent=text;box.hidden=false;
     const range=document.createRange();range.selectNodeContents(box);
     const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
-    box.scrollIntoView({block:"nearest"});notify("已选中定位信息，请手动复制");
+    box.scrollIntoView({block:"nearest"});notify(tr("Location selected. Copy it manually.","已选中定位信息，请手动复制"));
   }
 }
 
@@ -172,18 +200,18 @@ function renderSteps(force=false){
     const meta=el("span","","stepMeta");
     meta.append(el("small",eventRange(n)));
     label.append(el("strong",n.title),meta);
-    if(n.links?.length)b.title+="\n来自 "+n.links.map(e=>"E"+e.from+" · "+short(e.rid)).join(" / ");
+    if(n.links?.length)b.title+=tr("\nFrom ","\n来自 ")+n.links.map(e=>"E"+e.from+" · "+short(e.rid)).join(" / ");
     b.append(thumb,label);list.append(b);
   }
   if(hasChapters){
-    $("navTitleText").textContent=showAllStages?"全部阶段":"本章阶段";
-    $("count").textContent=(showAllStages?nodes.length:visible.length)+" 段";
+    $("navTitleText").textContent=showAllStages?tr("All stages","全部阶段"):tr("This chapter","本章阶段");
+    $("count").textContent=quantity(showAllStages?nodes.length:visible.length,"stage"," 段");
     $("scopeToggle").hidden=false;
-    $("scopeToggle").textContent=showAllStages?"仅本章":"全部 "+nodes.length+" 段";
-    $("scopeToggle").title=showAllStages?"切换回只看当前章":"展开查看全部 "+nodes.length+" 个阶段";
+    $("scopeToggle").textContent=showAllStages?tr("This chapter","仅本章"):tr("All ("+nodes.length+")","全部 "+nodes.length+" 段");
+    $("scopeToggle").title=showAllStages?tr("Show this chapter only","切换回只看当前章"):tr("Show all ","展开查看全部 ")+quantity(nodes.length,"stage"," 个阶段");
   }else{
-    $("navTitleText").textContent="渲染流程";
-    $("count").textContent=nodes.length+(quick?" 个分组":" 个阶段");
+    $("navTitleText").textContent=tr("Frame sequence","渲染流程");
+    $("count").textContent=quick?quantity(nodes.length,"group"," 个分组"):quantity(nodes.length,"stage"," 个阶段");
     $("scopeToggle").hidden=true;
   }
 }
@@ -194,8 +222,8 @@ function renderRelations(n,rels){
   }
   panel.hidden=false;
   const parts=[];
-  if(rels.incoming.length)parts.push("来源 "+rels.incoming.length);
-  if(rels.outgoing.length)parts.push("去向 "+rels.outgoing.length);
+  if(rels.incoming.length)parts.push(tr("From ","来源 ")+rels.incoming.length);
+  if(rels.outgoing.length)parts.push(tr("To ","去向 ")+rels.outgoing.length);
   toggle.querySelector(".relSummary").textContent=parts.join("  ·  ");
   toggle.setAttribute("aria-expanded",String(!relCollapsed));
   body.hidden=relCollapsed;
@@ -214,22 +242,22 @@ function renderRelations(n,rels){
       const top=el("span","","relTop");
       top.append(icon(dir==="in"?"input":"output"),el("span","E"+stage.eid,"relEid"));
       if(rids.length){
-        const ridText=short(rids[0])+(rids.length>1?" 等 "+rids.length+" 项":"");
+        const ridText=short(rids[0])+(rids.length>1?tr(" · "," 等 ")+quantity(rids.length,"item"," 项"):"");
         top.append(el("span",ridText,"relRid"));
       }
       if(stage.chapter&&stage.chapter!==n.chapter){
         top.append(el("span",chapterBadge(stage.chapter),"relCh"));
       }
       item.append(top,el("span",stage.title,"relName"));
-      const tipHead=[dir==="in"?"来源":"去向",stage.chapter,"E"+stage.eid+" "+stage.title].filter(Boolean).join(" · ");
-      const tipDetail=whys.length?"\n"+whys.join("；"):"";
-      const tipRids=rids.length>1?"\n资源："+rids.map(short).join("、"):"";
+      const tipHead=[dir==="in"?tr("From","来源"):tr("To","去向"),stage.chapter,"E"+stage.eid+" "+stage.title].filter(Boolean).join(" · ");
+      const tipDetail=whys.length?"\n"+whys.join(tr("; ","；")):"";
+      const tipRids=rids.length>1?tr("\nResources: ","\n资源：")+rids.map(short).join(listSeparator):"";
       item.title=tipHead+tipDetail+tipRids;
-      item.setAttribute("aria-label",tipHead+" · "+rids.map(short).join("、"));
+      item.setAttribute("aria-label",tipHead+" · "+rids.map(short).join(listSeparator));
       grp.append(item);
     }
     if(items.length>LIMIT){
-      const more=btn(expanded?"收起":"展开其余 "+(items.length-LIMIT)+" 项",()=>{
+      const more=btn(expanded?tr("Collapse","收起"):tr("Show remaining ","展开其余 ")+quantity((items.length-LIMIT),"item"," 项"),()=>{
         if(expanded)relExpanded.delete(key);else relExpanded.add(key);
         renderRelations(n,rels);
       });
@@ -238,8 +266,8 @@ function renderRelations(n,rels){
     }
     body.append(grp);
   };
-  addGroup("in","来源",rels.incoming);
-  addGroup("out","去向",rels.outgoing);
+  addGroup("in",tr("From","来源"),rels.incoming);
+  addGroup("out",tr("To","去向"),rels.outgoing);
 }
 function syncSidebar(n){
   if(markingOnly)return;
@@ -254,8 +282,8 @@ function syncSidebar(n){
     if(meta){
       for(const old of meta.querySelectorAll(".stepTag"))old.remove();
       const eid=Number(b.id.slice(4));
-      if(!active&&inEids.has(eid))meta.append(el("span","来源","stepTag in"));
-      if(!active&&outEids.has(eid))meta.append(el("span","去向","stepTag out"));
+      if(!active&&inEids.has(eid))meta.append(el("span",tr("From","来源"),"stepTag in"));
+      if(!active&&outEids.has(eid))meta.append(el("span",tr("To","去向"),"stepTag out"));
     }
   }
   if(hasChapters){
@@ -291,28 +319,28 @@ function renderCoverage(){
   const box=$("coverage");
   box.replaceChildren();box.removeAttribute("title");
   const c=data.coverage;
-  if(quick){box.textContent="可跨组勾选事件，复制定位";return}
-  if(!c){box.textContent="按事件追踪局部贡献";return}
+  if(quick){box.textContent=tr("Select events across groups and copy their IDs.","可跨组勾选事件，复制定位");return}
+  if(!c){box.textContent=tr("Trace contributions to the region by event.","按事件追踪局部贡献");return}
   const missingBind=c.bindable!=null?Math.max(0,c.bindable-c.bound):0;
   const hasWarn=c.omitted>0||missingBind>0;
   const details=el("details","","footDetails");
   const summary=el("summary","",hasWarn?"warn":"");
   const headline=c.omitted>0
-    ?"缺 "+c.omitted+" 条动作 · "+(c.total-c.omitted)+" / "+c.total
+    ?tr("Missing: ","缺 ")+quantity(c.omitted,"action"," 条动作")+" · "+(c.total-c.omitted)+" / "+c.total
     :missingBind>0
-      ?"收录 "+c.total+" 条 · 缺 "+missingBind+" 条绑定"
-      :"查看统计 · "+c.total+" 条动作";
+      ?tr(`Included: ${c.total} · Missing bindings: ${missingBind}`,`收录 ${c.total} 条 · 缺 ${missingBind} 条绑定`)
+      :tr("Statistics · ","查看统计 · ")+quantity(c.total,"action"," 条动作");
   summary.append(el("span",headline),icon("next"));
   const body=el("div","","footBody");
-  body.append(el("div","动作收录："+(c.total-c.omitted)+" / "+c.total+(c.empty?"（含 "+c.empty+" 条零工作量）":"")));
+  body.append(el("div",tr("Actions included: ","动作收录：")+(c.total-c.omitted)+" / "+c.total+(c.empty?tr(" (including ","（含 ")+c.empty+tr(" with zero work)"," 条零工作量）"):"")));
   if(c.omitted>0){
-    body.append(el("div","未覆盖 EID："+(c.examples?.length?c.examples.join(", "):c.omitted+" 条"),"warnText"));
+    body.append(el("div",tr("Missing EIDs: ","未覆盖 EID：")+(c.examples?.length?c.examples.join(", "):c.omitted+tr(" missing"," 条")),"warnText"));
   }
   if(c.bindable!=null){
-    body.append(el("div","绑定覆盖："+c.bound+" / "+c.bindable+(c.inspected?" · 精查纹理槽 "+c.inspected+" 个事件":""),missingBind?"warnText":""));
-    if(c.truncated)body.append(el("div",c.truncated+" 条原始摘要有截断，展开事件查看受影响的字段。"));
+    body.append(el("div",tr("Bindings: ","绑定覆盖：")+c.bound+" / "+c.bindable+(c.inspected?tr(" · Texture slots inspected for "," · 精查纹理槽 ")+quantity(c.inspected,"event"," 个事件"):""),missingBind?"warnText":""));
+    if(c.truncated)body.append(el("div",tr(`Truncated summaries: ${c.truncated}. Expand events to see the affected fields.`,`${c.truncated} 条原始摘要有截断，展开事件查看受影响的字段。`)));
   }else{
-    body.append(el("div","统计范围：Draw、Dispatch、Clear、Copy"));
+    body.append(el("div",tr("Includes Draw, Dispatch, Clear and Copy","统计范围：Draw、Dispatch、Clear、Copy")));
   }
   details.append(summary,body);
   box.append(details);
@@ -343,7 +371,7 @@ function choose(n,vi,target=null){
   node=n;
   const i=nodes.indexOf(n);
   $("position").textContent=(i+1)+" / "+nodes.length;
-  $("position").title=(n.chapter?n.chapter+" · ":"")+"打开目录";
+  $("position").title=(n.chapter?n.chapter+" · ":"")+tr("Open index","打开目录");
   $("prev").disabled=i===0;$("next").disabled=i===nodes.length-1;
   $("scroll").scrollTop=0;
   if(!markingOnly){
@@ -365,20 +393,20 @@ function choose(n,vi,target=null){
   function connectTo(other,reason,outgoing,rid){
     const link=btn("",()=>followResources(other,[rid]));
     link.append(icon(outgoing?"output":"input"),el("span",idLabel(other),"mono"),el("span",reason));
-    link.title=(outgoing?"下游 · ":"上游 · ")+other.title;
+    link.title=(outgoing?tr("Downstream · ","下游 · "):tr("Upstream · ","上游 · "))+other.title;
     $("links").append(link);
   }
   for(const l of n.links||[])connectTo(byEid.get(l.from),l.why,false,l.rid);
   for(const child of nodes)for(const l of child.links||[])if(l.from===n.eid)connectTo(child,l.why,true,l.rid);
   $("bindings").replaceChildren();
-  for(const [label,ids] of [["读取",n.reads],[data.firstLook?"输出绑定":"阶段输出",n.writes]]){
+  for(const [label,ids] of [[tr("Reads","读取"),n.reads],[data.firstLook?tr("Output bindings","输出绑定"):tr("Stage outputs","阶段输出"),n.writes]]){
     if(!ids?.length)continue;
     const group=el("div","","group");
     group.append(el("span",label),...ids.map(id=>{
       const v=n.views?.find(v=>v.rid===id);
       if(!v)return el("code",short(id));
       const b=btn(short(id),()=>{if(view!==v)selectView(v,true);$("media").scrollIntoView({block:"start"})});
-      b.dataset.rid=id;b.title="查看 "+v.label;return b;
+      b.dataset.rid=id;b.title=tr("View ","查看 ")+v.label;return b;
     }));
     $("bindings").append(group);
   }
@@ -446,7 +474,7 @@ function showGuide(){
   document.body.classList.add("guided");
   $("scroll").hidden=true;$("guide").hidden=false;$("status").hidden=true;
   $("guideTools").prepend($("jump"));$("eid").value="";
-  document.title=frameReport.title+" · 帧迹";
+  document.title=frameReport.title+tr(" · FrameTrace"," · 帧迹");
   for(const id of ["quickMode","focus","frame"])pressed($(id),id==="quickMode");
 }
 function showOverview(show){
@@ -474,7 +502,7 @@ function activate(report,stage=null,target=null){
   quick=data.mode==="overview";
   document.body.classList.toggle("quick",quick);
   document.body.classList.toggle("frame",data.mode==="frame");
-  if(data.firstLook)$("flowHint").replaceChildren(el("span","本次绑定 · 主图为累计结果","bound"));
+  if(data.firstLook)$("flowHint").replaceChildren(el("span",tr("Bindings for this event · Preview shows cumulative results","本次绑定 · 主图为累计结果"),"bound"));
   else $("flowHint").replaceChildren(...fullLegend);
   const lead=data.mode==="frame"||data.firstLook||data===reader.report;
   document.body.classList.toggle("hasReader",data===reader.report);
@@ -482,7 +510,7 @@ function activate(report,stage=null,target=null){
   $("pickEvents").hidden=$("quickJumps").hidden=!quick;
   showOverview(false);
   $("status").hidden=true;$("eid").value=target||"";
-  document.title=data.title+" · 帧迹";
+  document.title=data.title+tr(" · FrameTrace"," · 帧迹");
   $("title").textContent=data.title;$("summary").textContent=data.summary||"";
   $("timeline").replaceChildren();
   $("coverage").removeAttribute("title");
@@ -505,12 +533,12 @@ function activate(report,stage=null,target=null){
 function startViewer(){
   $("filename").textContent=$("fileAlt").textContent=data.capture.name;
   $("mode").hidden=!markingOnly;$("modes").hidden=markingOnly;
-  if(markingOnly)$("mode").replaceChildren(icon("target"),"画面标记");
+  if(markingOnly)$("mode").replaceChildren(icon("target"),tr("Annotate","画面标记"));
   $("quickMode").hidden=!hasGuide&&!reports.quick&&!quick;
   $("frame").hidden=!frameReport;
   $("flowMode").hidden=markingOnly||quick&&!frameReport;
   $("focus").hidden=reports.focus.mode!=="region";
-  if(reports.focus.firstLook)$("focus").querySelector("span").textContent="速览";
+  if(reports.focus.firstLook)$("focus").querySelector("span").textContent=tr("Quick view","速览");
   $("focus").onclick=()=>!$("reader").hidden?reader.detail():activate(reports.focus);
   $("frame").onclick=()=>activate(frameReport);
   $("quickMode").onclick=hasGuide?showGuide:()=>activate(reports.quick||reports.focus);

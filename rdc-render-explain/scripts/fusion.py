@@ -39,7 +39,7 @@ class Recovery:
 
     def begin(self, tool, reason):
         if self.attempt is not None:
-            raise SessionFailure(f"{tool}: {reason}，本次分析已恢复过一次，停止重试", reason)
+            raise SessionFailure(f"{tool}: {reason}; recovery already attempted once for this analysis, no further retries", reason)
         self.attempt = dict(tool=tool, reason=reason, action="reattach")
 
 

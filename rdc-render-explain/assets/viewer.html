@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>帧迹 · RDC</title>
+<title data-zh="帧迹 · RDC">FrameTrace · RDC</title>
 <style>
 /*RDC_STYLES*/
 </style>
@@ -13,120 +13,120 @@
 <section aria-labelledby="helpTitle" style="max-width:500px;margin:auto;padding:clamp(44px,18vh,168px) 24px 32px">
   <div class="brand">
     <svg width="22" height="22" aria-hidden="true" viewBox="0 0 24 24"><path d="M2.5 7 12 2.5 21.5 7 12 11.5ZM2.5 12l9.5 4.5 9.5-4.5M2.5 17l9.5 4.5 9.5-4.5"/></svg>
-    帧迹
+    FrameTrace
   </div>
-  <h1 id="helpTitle" style="margin:18px 0 8px;font-size:22px;color:var(--ink)">请打开生成的报告</h1>
-  <p><code>viewer.html</code> 是页面模板，不含抓帧数据。</p>
-  <p style="margin-top:12px">在分析输出目录中，打开 <strong>flow.html</strong> 查看整帧流程，或打开 <strong>overview.html</strong> 查看事件概览。</p>
+  <h1 id="helpTitle" style="margin:18px 0 8px;font-size:22px;color:var(--ink)">Open a generated report</h1>
+  <p><code>viewer.html</code> is a template. It contains no capture data.</p>
+  <p style="margin-top:12px">In the analysis output folder, open <strong>flow.html</strong> for the full frame sequence or <strong>overview.html</strong> for an event overview.</p>
 </section>
 <template id="report-body">
 <div id="app">
   <div id="backdrop" hidden></div>
-  <aside id="sidebar" aria-label="渲染阶段">
+  <aside id="sidebar" aria-label="Render stages" data-zh-aria-label="渲染阶段">
     <div id="capture">
-      <div class="brand" data-icon="layers" title="帧迹"><span id="filename"></span></div>
-      <button id="hideNav" class="icon" data-icon="panel" title="收起侧栏" aria-label="收起侧栏"></button>
+      <div class="brand" data-icon="layers" title="FrameTrace" data-zh-title="帧迹"><span id="filename"></span></div>
+      <button id="hideNav" class="icon" data-icon="panel" title="Hide sidebar" data-zh-title="收起侧栏" aria-label="Hide sidebar" data-zh-aria-label="收起侧栏"></button>
     </div>
     <div id="jump" role="search" data-icon="search">
-      <input id="eid" aria-label="跳转到事件编号" placeholder="跳转至 EID" inputmode="numeric" autocomplete="off">
-      <button id="goEid" type="button" class="icon" data-icon="enter" title="跳转" aria-label="跳转"></button>
+      <input id="eid" aria-label="Jump to event ID" data-zh-aria-label="跳转到事件编号" placeholder="Jump to EID" data-zh-placeholder="跳转至 EID" inputmode="numeric" autocomplete="off">
+      <button id="goEid" type="button" class="icon" data-icon="enter" title="Go" data-zh-title="跳转" aria-label="Go" data-zh-aria-label="跳转"></button>
     </div>
     <div id="chapterBar" hidden>
-      <button id="prevChapter" type="button" class="icon" data-icon="prev" title="上一章" aria-label="上一章"></button>
-      <select id="chapterPicker" aria-label="跳转到章节" hidden></select>
-      <button id="nextChapter" type="button" class="icon" data-icon="next" title="下一章" aria-label="下一章"></button>
+      <button id="prevChapter" type="button" class="icon" data-icon="prev" title="Previous chapter" data-zh-title="上一章" aria-label="Previous chapter" data-zh-aria-label="上一章"></button>
+      <select id="chapterPicker" aria-label="Jump to chapter" data-zh-aria-label="跳转到章节" hidden></select>
+      <button id="nextChapter" type="button" class="icon" data-icon="next" title="Next chapter" data-zh-title="下一章" aria-label="Next chapter" data-zh-aria-label="下一章"></button>
     </div>
-    <div id="navTitle" class="flex between"><span id="navTitleText">渲染流程</span><span class="navTitleEnd"><span class="counter" id="count"></span><button id="scopeToggle" type="button" hidden></button></span></div>
-    <nav id="timeline" aria-label="阶段目录"></nav>
-    <section id="relPanel" aria-label="来源与去向" hidden>
+    <div id="navTitle" class="flex between"><span id="navTitleText" data-zh="渲染流程">Frame sequence</span><span class="navTitleEnd"><span class="counter" id="count"></span><button id="scopeToggle" type="button" hidden></button></span></div>
+    <nav id="timeline" aria-label="Stage index" data-zh-aria-label="阶段目录"></nav>
+    <section id="relPanel" aria-label="Sources and destinations" data-zh-aria-label="来源与去向" hidden>
       <button id="relToggle" type="button" class="relHead" aria-expanded="true"><span class="relSummary"></span><span class="relCaret" data-icon="next"></span></button>
       <div id="relBody"></div>
     </section>
-    <div class="navFoot"><div id="coverage"></div><button id="original" data-icon="target" hidden>返回标记画面</button></div>
+    <div class="navFoot"><div id="coverage"></div><button id="original" data-icon="target" hidden data-zh="返回标记画面">Back to marked image</button></div>
   </aside>
   <main>
     <header class="topbar">
       <div class="flex">
-        <button id="showNav" data-icon="panel" title="展开目录与关联" aria-label="展开目录与关联"><span>目录</span></button>
+        <button id="showNav" data-icon="panel" title="Show index and links" data-zh-title="展开目录与关联" aria-label="Show index and links" data-zh-aria-label="展开目录与关联"><span data-zh="目录">Index</span></button>
         <span id="mode"></span><span id="fileAlt"></span>
-        <nav class="flex" id="modes" aria-label="分析模式" hidden>
-          <button id="readMode" data-icon="layers" hidden>效果导览</button>
-          <button id="quickMode" data-icon="layers"><span>概览</span></button>
-          <button id="focus" data-icon="target"><span>圈选<span class="shorten">追踪</span></span></button>
-          <button id="frame" data-icon="layers"><span><span class="shorten">阶段</span>详情</span></button>
-          <button id="flowMode" data-icon="flow" title="拖拽查看资源流向" aria-label="Flow 资源画布"><span>Flow</span></button>
+        <nav class="flex" id="modes" aria-label="Analysis mode" data-zh-aria-label="分析模式" hidden>
+          <button id="readMode" data-icon="layers" hidden data-zh="效果导览">Effects</button>
+          <button id="quickMode" data-icon="layers"><span data-zh="概览">Overview</span></button>
+          <button id="focus" data-icon="target"><span data-zh="圈选">Trace<span class="shorten" data-zh="追踪"> region</span></span></button>
+          <button id="frame" data-icon="layers"><span data-zh="详情"><span class="shorten" data-zh="阶段">Stage </span>details</span></button>
+          <button id="flowMode" data-icon="flow" title="Drag to explore resource flow" data-zh-title="拖拽查看资源流向" aria-label="Resource flow canvas" data-zh-aria-label="Flow 资源画布"><span>Flow</span></button>
         </nav>
       </div>
       <div class="flex toolbarEnd">
         <div id="miniSteps">
-          <button id="prev" class="icon" data-icon="prev" title="上一阶段" aria-label="上一阶段"></button>
-          <button id="position" aria-label="打开阶段列表"></button>
-          <button id="next" class="icon" data-icon="next" title="下一阶段" aria-label="下一阶段"></button>
+          <button id="prev" class="icon" data-icon="prev" title="Previous stage" data-zh-title="上一阶段" aria-label="Previous stage" data-zh-aria-label="上一阶段"></button>
+          <button id="position" aria-label="Open stage list" data-zh-aria-label="打开阶段列表"></button>
+          <button id="next" class="icon" data-icon="next" title="Next stage" data-zh-title="下一阶段" aria-label="Next stage" data-zh-aria-label="下一阶段"></button>
         </div>
-        <button id="showHlsl" title="查看重构的 HLSL" aria-haspopup="dialog" hidden>HLSL</button>
-        <button id="gotoCode" title="定位本次解读" aria-label="定位本次解读" data-icon="code" hidden><span>本次解读</span></button>
+        <button id="showHlsl" title="View reconstructed HLSL" data-zh-title="查看重构的 HLSL" aria-haspopup="dialog" hidden>HLSL</button>
+        <button id="gotoCode" title="Go to shader analysis" data-zh-title="定位本次解读" aria-label="Go to shader analysis" data-zh-aria-label="定位本次解读" data-icon="code" hidden><span data-zh="本次解读">Analysis</span></button>
         <button id="theme" class="icon"></button>
       </div>
     </header>
-    <section id="reader" aria-label="效果导览" hidden></section>
+    <section id="reader" aria-label="Effects" data-zh-aria-label="效果导览" hidden></section>
     <section id="guide" aria-labelledby="guideTitle" hidden>
       <div class="guideInner">
         <div class="guideHeading">
           <div><div id="guideFile"></div><h1 id="guideTitle"></h1></div>
           <div id="guideTools" class="flex">
-            <button id="rawEvents" data-icon="layers" hidden>事件目录</button>
+            <button id="rawEvents" data-icon="layers" hidden data-zh="事件目录">Event index</button>
           </div>
         </div>
         <p id="guideStory"></p>
-        <nav id="guideItems" aria-label="按章节查看画面变化"></nav>
+        <nav id="guideItems" aria-label="View frame changes by chapter" data-zh-aria-label="按章节查看画面变化"></nav>
       </div>
     </section>
     <template id="bufferArt">
-      <svg class="diagram" viewBox="0 0 160 90" role="img" aria-label="数据示意，暂无画面">
+      <svg class="diagram" viewBox="0 0 160 90" role="img" aria-label="Data diagram, no preview available" data-zh-aria-label="数据示意，暂无画面">
         <rect width="160" height="90" fill="#18181c"/>
         <g stroke-linejoin="round" stroke-width="1.2">
           <path d="M32 56 79 34 126 56 79 78Z M32 45 79 23 126 45 79 67Z" stroke="#8c6661" fill="#292125"/>
           <path d="M32 34 79 12 126 34 79 56Z M32 34H126 M79 12V56 M55.5 23 102.5 45 M55.5 45 102.5 23" stroke="#ff9465" fill="#77391e"/>
         </g>
         <g fill="#ffccac"><circle cx="32" cy="34" r="2.7"/><circle cx="79" cy="12" r="2.7"/><circle cx="126" cy="34" r="2.7"/><circle cx="79" cy="56" r="2.7"/><circle cx="79" cy="34" r="2.7"/></g>
-        <text x="128" y="81" font-size="12" fill="#cdcbd0">示意</text>
+        <text x="124" y="81" font-size="12" fill="#cdcbd0" data-zh="示意">Data</text>
       </svg>
     </template>
     <div id="overview" hidden></div>
-    <section id="flowPane" aria-label="Flow 资源关系" hidden>
-      <div id="flowViewport" tabindex="0" aria-label="拖动画布，滚轮缩放；方向键平移，0 适应，Esc 返回详情">
+    <section id="flowPane" aria-label="Resource flow" data-zh-aria-label="Flow 资源关系" hidden>
+      <div id="flowViewport" tabindex="0" aria-label="Drag to pan, scroll to zoom. Arrow keys pan, 0 fits the canvas, Esc returns to details." data-zh-aria-label="拖动画布，滚轮缩放；方向键平移，0 适应，Esc 返回详情">
         <div id="flowWorld"></div>
       </div>
       <div id="flowTrail" class="flowControls">
-        <button id="flowPrev" class="icon" aria-label="上一阶段" data-icon="prev"></button>
+        <button id="flowPrev" class="icon" aria-label="Previous stage" data-zh-aria-label="上一阶段" data-icon="prev"></button>
         <span id="flowCaption"></span>
-        <button id="flowNext" class="icon" aria-label="下一阶段" data-icon="next"></button>
+        <button id="flowNext" class="icon" aria-label="Next stage" data-zh-aria-label="下一阶段" data-icon="next"></button>
       </div>
-      <span id="flowHint"><span>读取路径或写入变化</span><span class="bound">绑定或配置</span><span class="muted">未写入或值未变</span>点击蓝色 EID 跳转</span>
+      <span id="flowHint" data-zh="点击蓝色 EID 跳转"><span data-zh="读取路径或写入变化">Read path or change</span><span class="bound" data-zh="绑定或配置">Bound or configured</span><span class="muted" data-zh="未写入或值未变">No write or unchanged</span>Click a blue EID to jump</span>
       <div id="flowNav" class="flowControls">
-        <button id="flowInputs">输入</button>
-        <button id="flowOut" class="mono" aria-label="缩小画布">−</button>
-        <button id="flowFit" title="适应画布" aria-label="适应画布"></button>
-        <button id="flowIn" class="mono" aria-label="放大画布">+</button>
-        <button id="flowOutputs">输出</button>
+        <button id="flowInputs" data-zh="输入">Inputs</button>
+        <button id="flowOut" class="mono" aria-label="Zoom out" data-zh-aria-label="缩小画布">−</button>
+        <button id="flowFit" title="Fit canvas" data-zh-title="适应画布" aria-label="Fit canvas" data-zh-aria-label="适应画布"></button>
+        <button id="flowIn" class="mono" aria-label="Zoom in" data-zh-aria-label="放大画布">+</button>
+        <button id="flowOutputs" data-zh="输出">Outputs</button>
         <span class="split"></span>
-        <button id="flowDetails" data-icon="layers">阶段详情</button>
+        <button id="flowDetails" data-icon="layers" data-zh="阶段详情">Stage details</button>
       </div>
     </section>
     <div id="scroll">
       <article>
         <div class="intro"><h1 id="title"></h1><p id="summary"></p><div class="flex" id="quickJumps" hidden></div></div>
         <details id="sources" hidden><summary></summary><div id="sourceList"></div></details>
-        <section id="media" aria-label="纹理预览">
+        <section id="media" aria-label="Texture preview" data-zh-aria-label="纹理预览">
           <div class="flex between mediaHead">
-            <div id="texture" data-icon="picture"><span id="viewName"></span><span id="viewCount"></span><span id="viewSize" class="mono" title="原始纹理尺寸"></span></div>
+            <div id="texture" data-icon="picture"><span id="viewName"></span><span id="viewCount"></span><span id="viewSize" class="mono" title="Original texture size" data-zh-title="原始纹理尺寸"></span></div>
             <div class="flex actions">
-              <div class="segments" id="changeMode" role="group" aria-label="显示范围" hidden>
-                <button id="delta" title="只显示本次变化像素的原色">本次原色</button>
-                <button id="highlightMode" title="橙色标出所选通道在本次绘制中发生变化的像素">变化高亮</button>
-                <button id="cumulative">累计结果</button><button id="meshMode" hidden>几何投影</button>
+              <div class="segments" id="changeMode" role="group" aria-label="Preview mode" data-zh-aria-label="显示范围" hidden>
+                <button id="delta" title="Show original colors for changed pixels only" data-zh-title="只显示本次变化像素的原色" data-zh="本次原色">Changes</button>
+                <button id="highlightMode" title="Highlight pixels that changed in the selected channel during this draw in orange" data-zh-title="橙色标出所选通道在本次绘制中发生变化的像素" data-zh="变化高亮">Highlight</button>
+                <button id="cumulative" data-zh="累计结果">Cumulative</button><button id="meshMode" hidden data-zh="几何投影">Geometry</button>
               </div>
-              <div class="segments" id="channels" role="group" aria-label="纹理通道"></div>
+              <div class="segments" id="channels" role="group" aria-label="Texture channels" data-zh-aria-label="纹理通道"></div>
               <button id="compare" data-icon="compare"><span></span></button>
               <button id="toggleMark" class="primary" data-icon="pen"><span></span></button>
             </div>
@@ -135,32 +135,32 @@
           <div id="inputUse" hidden></div>
           <div class="stencilLegend" id="stencilLegend" hidden></div>
           <div class="flex" id="pens">
-            <div class="segments" id="penKinds" role="group" aria-label="标记工具"></div>
+            <div class="segments" id="penKinds" role="group" aria-label="Annotation tools" data-zh-aria-label="标记工具"></div>
             <span class="mono" id="coords"></span>
             <div class="flex">
-              <button id="undo" data-icon="undo">撤销</button>
-              <button id="clear" data-icon="trash">清空</button>
+              <button id="undo" data-icon="undo" data-zh="撤销">Undo</button>
+              <button id="clear" data-icon="trash" data-zh="清空">Clear</button>
             </div>
           </div>
           <div id="stage"><div id="surface">
-            <canvas id="base"></canvas><canvas id="before"></canvas><canvas id="meshCanvas" hidden></canvas><canvas id="ink" aria-label="在画面上标记"></canvas>
-            <input id="slider" type="range" min="0" max="1000" value="500" aria-label="调整两个阶段的分界线">
+            <canvas id="base"></canvas><canvas id="before"></canvas><canvas id="meshCanvas" hidden></canvas><canvas id="ink" aria-label="Annotate the image" data-zh-aria-label="在画面上标记"></canvas>
+            <input id="slider" type="range" min="0" max="1000" value="500" aria-label="Adjust the divider between stages" data-zh-aria-label="调整两个阶段的分界线">
             <span id="bar" data-icon="compareArrows"></span>
             <span id="leftLabel" class="caption"></span><span id="rightLabel" class="caption"></span>
-            <span id="meshCaption" class="caption" hidden>橙色为几何投影</span>
-            <div id="noChange" hidden>当前通道的存储值未变<span>切换到累计结果查看目标内容</span></div>
+            <span id="meshCaption" class="caption" hidden data-zh="橙色为几何投影">Orange shows projected geometry</span>
+            <div id="noChange" hidden data-zh="当前通道的存储值未变">Stored values in this channel did not change<span data-zh="切换到累计结果查看目标内容">Select Cumulative to see the target contents</span></div>
           </div></div>
           <div class="flex between" id="location">
             <div class="flex meta"><span id="pictureInfo" class="mono"></span><button id="gain" hidden></button><span id="meaning"></span></div>
             <div class="flex">
-              <button id="saveMark" data-icon="save" title="导出标记 JSON">标记 JSON</button>
-              <button id="savePic" data-icon="picture" title="导出标记图 PNG">标记图</button>
-              <button id="copy" data-icon="copy">复制定位</button>
+              <button id="saveMark" data-icon="save" title="Export annotations as JSON" data-zh-title="导出标记 JSON" data-zh="标记 JSON">Marks JSON</button>
+              <button id="savePic" data-icon="picture" title="Export annotated image as PNG" data-zh-title="导出标记图 PNG" data-zh="标记图">Marked PNG</button>
+              <button id="copy" data-icon="copy" data-zh="复制定位">Copy location</button>
             </div>
           </div>
-          <div id="fallback" class="copyText" aria-label="纹理定位信息" hidden></div>
+          <div id="fallback" class="copyText" aria-label="Texture location" data-zh-aria-label="纹理定位信息" hidden></div>
         </section>
-        <section id="analysis" aria-label="阶段说明">
+        <section id="analysis" aria-label="Stage description" data-zh-aria-label="阶段说明">
           <div id="stageIntro">
             <div id="chapterTitle"></div>
             <div class="flex between" id="heading">
@@ -169,26 +169,26 @@
             </div>
             <p id="note"></p>
           </div>
-          <section id="pickEvents" aria-label="选择需要精查的事件" hidden>
+          <section id="pickEvents" aria-label="Select events for inspection" data-zh-aria-label="选择需要精查的事件" hidden>
             <header class="flex between">
               <span class="sub" id="pickHint"></span>
               <div class="flex">
-                <button id="clearEvents">清空</button>
-                <button id="requestEvents" class="primary" data-icon="copy">复制定位</button>
+                <button id="clearEvents" data-zh="清空">Clear</button>
+                <button id="requestEvents" class="primary" data-icon="copy" data-zh="复制定位">Copy location</button>
               </div>
-              <div id="eventText" class="copyText" aria-label="事件定位信息" hidden></div>
+              <div id="eventText" class="copyText" aria-label="Event location" data-zh-aria-label="事件定位信息" hidden></div>
             </header>
             <div id="choices"></div>
           </section>
-          <details id="bindingArea"><summary>资源读写与引用依据</summary><div id="bindings"></div><div id="links"></div></details>
+          <details id="bindingArea"><summary data-zh="资源读写与引用依据">Resource reads, writes and evidence</summary><div id="bindings"></div><div id="links"></div></details>
           <details id="eventPanel" hidden>
-            <summary>阶段事件与绑定<span id="opStats"></span></summary>
+            <summary data-zh="阶段事件与绑定">Stage events and bindings<span id="opStats"></span></summary>
             <div class="flex" id="eventTools">
-              <input type="search" id="opFilter" placeholder="筛选 EID、资源或 Shader" aria-label="筛选本阶段事件">
+              <input type="search" id="opFilter" placeholder="Filter EID, resource or shader" data-zh-placeholder="筛选 EID、资源或 Shader" aria-label="Filter events in this stage" data-zh-aria-label="筛选本阶段事件">
               <button id="opZero" hidden></button>
             </div>
             <div id="ops"></div>
-            <p id="noOps" class="sub" hidden>没有匹配的事件</p>
+            <p id="noOps" class="sub" hidden data-zh="没有匹配的事件">No matching events</p>
           </details>
           <section id="code"></section>
         </section>
@@ -200,20 +200,20 @@
   <header class="flex between">
     <div class="flex">
       <strong id="shaderTitle"></strong>
-      <div id="shaderTabs" class="flex" role="group" aria-label="着色阶段"></div>
-      <select id="shaderSections" aria-label="定位计算" hidden></select>
+      <div id="shaderTabs" class="flex" role="group" aria-label="Shader stage" data-zh-aria-label="着色阶段"></div>
+      <select id="shaderSections" aria-label="Go to calculation" data-zh-aria-label="定位计算" hidden></select>
     </div>
-    <button id="shaderClose" autofocus>关闭</button>
+    <button id="shaderClose" autofocus data-zh="关闭">Close</button>
   </header>
   <div class="flex between" id="shaderTools">
     <span id="shaderInfo" class="sub"></span>
-    <div class="flex"><button id="shaderCompare" aria-controls="shaderDiff" hidden>绘制对比</button><button id="shaderMap" aria-controls="shaderSymbols">本次参数</button><button id="shaderCopy">复制全文</button><button id="shaderSave">保存文件</button></div>
+    <div class="flex"><button id="shaderCompare" aria-controls="shaderDiff" hidden data-zh="绘制对比">Compare draws</button><button id="shaderMap" aria-controls="shaderSymbols" data-zh="本次参数">Draw parameters</button><button id="shaderCopy" data-zh="复制全文">Copy all</button><button id="shaderSave" data-zh="保存文件">Save file</button></div>
   </div>
   <p id="shaderMessage" role="status" hidden></p>
-  <section id="shaderDiff" aria-label="同程序绘制对比" hidden></section>
+  <section id="shaderDiff" aria-label="Compare draws using the same program" data-zh-aria-label="同程序绘制对比" hidden></section>
   <div id="shaderPane">
-    <pre id="shaderText" tabindex="0" aria-label="重构的 HLSL"></pre>
-    <aside id="shaderSymbols" aria-label="本次绘制的参数" hidden></aside>
+    <pre id="shaderText" tabindex="0" aria-label="Reconstructed HLSL" data-zh-aria-label="重构的 HLSL"></pre>
+    <aside id="shaderSymbols" aria-label="Parameters for this draw" data-zh-aria-label="本次绘制的参数" hidden></aside>
   </div>
 </dialog>
 <div id="status" role="status" hidden></div>

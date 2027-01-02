@@ -1,6 +1,6 @@
 interface:
-  display_name: "ADR 决策记录"
-  short_description: "手动记录决策和理由，每个主题用一份文档保留当前结论和变更历史"
-  default_prompt: "用 $adr 记录刚才确定的决策及其理由。"
+  display_name: "Architecture Decision Records"
+  short_description: "Record a decision and its rationale in one file per topic"
+  default_prompt: "Use $adr to record the decision we just made and why we chose it."
 policy:
   allow_implicit_invocation: false

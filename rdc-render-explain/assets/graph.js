@@ -16,7 +16,7 @@ function renderGraph(report, width, offset=0) {
     if (parent) parent.appendChild(el);
     return el;
   }
-  const svg = add(null, "svg", {width, "font-family":sans, stroke:"none", fill:ink, lang:"zh-CN"});
+  const svg = add(null, "svg", {width, "font-family":sans, stroke:"none", fill:ink, lang:document.documentElement.lang});
   const background = add(svg, "rect", {width, x:0, y:0, fill:tone("desk")});
   const wires = add(svg, "g", {fill:"none", "stroke-width":2});
 
@@ -77,19 +77,19 @@ function renderGraph(report, width, offset=0) {
   }
   function legend(x, y) {
     add(svg, "path", {d:`M${x} ${y} h30`, stroke:tone("node"), "stroke-width":2, "stroke-dasharray":"4 4"});
-    paragraph(svg, "执行顺序", x + 38, y - 11, 70, 14, quiet);
+    paragraph(svg, tr("Order","执行顺序"), x + 38, y - 11, 70, 14, quiet);
     if (routes.length) {
       add(svg, "path", {d:`M${x + 118} ${y} h25`, stroke:accent, "stroke-width":2});
       arrow(x + 150, y);
-      paragraph(svg, "资源依赖", x + 158, y - 11, 70, 14, quiet);
+      paragraph(svg, tr("Data flow","资源依赖"), x + 158, y - 11, 70, 14, quiet);
     }
   }
 
   const inner = width - 2 * margin;
-  const info = catalog ? "事件目录" : report.capture.name;
-  const count = nodes.length + (catalog ? " 个分组" : " 个阶段");
+  const info = catalog ? tr("Event index","事件目录") : report.capture.name;
+  const count = catalog ? quantity(nodes.length,"group"," 个分组") : quantity(nodes.length,"stage"," 个阶段");
   const legendWidth = routes.length ? 216 : 96;
-  let y = paragraph(svg, "帧迹  /  " + info + "  ·  " + count, margin, margin,
+  let y = paragraph(svg, tr("FrameTrace  /  ","帧迹  /  ") + info + "  ·  " + count, margin, margin,
     inner - (compact ? 0 : legendWidth + 24), 15, copper, 500);
   if (!compact) legend(width - margin - legendWidth, margin + 11);
   y = paragraph(svg, report.title, margin, y + 7, inner, compact ? 23 : 29, ink, 650);
@@ -127,14 +127,14 @@ function renderGraph(report, width, offset=0) {
       const height = Math.round(imageWidth * 9 / 16);
       add(group, "image", {href:rgb, x, y:start, width:imageWidth, height, preserveAspectRatio:"xMidYMid meet"});
       const inputs = node.views.filter(v=>v.role==="input").length;
-      const caption = [view.label,view.rid && short(view.rid),view.gain && "亮度 ×"+view.gain,
-        inputs ? "输入 "+inputs+" / 输出 "+(node.views.length-inputs) :
-        node.views.length>1 && "输出 "+node.views.length].filter(Boolean).join(" · ");
+      const caption = [view.label,view.rid && short(view.rid),view.gain && tr("Gain ×","亮度 ×")+view.gain,
+        inputs ? tr("Inputs: ","输入 ")+inputs+tr(" / Outputs: "," / 输出 ")+(node.views.length-inputs) :
+        node.views.length>1 && tr("Outputs: ","输出 ")+node.views.length].filter(Boolean).join(" · ");
       return paragraph(group, caption, x, start + height + 5, imageWidth, 14, quiet);
     }
 
     const eid = "EID " + node.eid;
-    const range = node.range && node.range[0] !== node.range[1] ? "区间 " + node.range.join(" – ") : "";
+    const range = node.range && node.range[0] !== node.range[1] ? tr("Range ","区间 ") + node.range.join(" – ") : "";
     const metaSize = compact ? 14 : 15;
     y += inset;
     const contentTop = y;
@@ -155,7 +155,7 @@ function renderGraph(report, width, offset=0) {
       const total=type=>node.ops.filter(op=>op.type===type).length;
       const lines=["Draw","Dispatch","Copy","Clear"].filter(type=>total(type)).map(type=>type+" "+total(type));
       const zero=node.ops.filter(op=>op.empty).length;
-      if(zero)lines.push("其中零工作量 "+zero);
+      if(zero)lines.push(tr("Zero work: ","其中零工作量 ")+zero);
       if(lines.length)y=paragraph(group,lines.join(" · "),left,y+4,mainWidth,14,quiet);
     }
     if (compact && hasImage) y = thumbnail(left + (contentWidth - imageWidth) / 2, y + 12);
@@ -171,10 +171,10 @@ function renderGraph(report, width, offset=0) {
       if (!reads.has(rid)) reads.set(rid, []);
       reads.get(rid).push("E" + from);
     }
-    const inputs = Array.from(reads, ([rid, sources]) => short(rid) + (sources.length ? "（来自 " + sources.join("、") + "）" : ""));
+    const inputs = Array.from(reads, ([rid, sources]) => short(rid) + (sources.length ? tr(" (from ","（来自 ") + sources.join(listSeparator) + tr(")","）") : ""));
     const outputs = (node.writes || []).map(short);
     if (inputs.length || outputs.length) y += 12;
-    for (const [label, ids] of [["输入", inputs], ["输出", outputs]]) {
+    for (const [label, ids] of [[tr("In","输入"), inputs], [tr("Out","输出"), outputs]]) {
       if (!ids.length) continue;
       paragraph(group, label, left, y, 36, metaSize, quiet);
       y = paragraph(group, ids, left + 44, y, mainWidth - 44, metaSize, body);
@@ -210,17 +210,17 @@ function renderGraph(report, width, offset=0) {
 
 // Only the standalone event directory and region report use this view.
 function standaloneChart(){
-  const mode=btn("",()=>showOverview(pane.hidden)),kind=quick?"概览":"局部";
-  mode.id="switchMode";mode.setAttribute("aria-label",kind+"长图");
-  const label=el("span","长图");label.prepend(el("span",kind,"shorten"));
+  const mode=btn("",()=>showOverview(pane.hidden)),kind=quick?tr("Overview ","概览"):tr("Region ","局部");
+  mode.id="switchMode";mode.setAttribute("aria-label",kind+tr("chart","长图"));
+  const label=el("span",tr("chart","长图"));label.prepend(el("span",kind,"shorten"));
   mode.append(icon("picture"),label);$("modes").append(mode);
   const svg=btn("SVG",()=>exportGraph("svg")),png=btn("PNG",()=>exportGraph("png"));
-  svg.id="saveSvg";png.id="export";svg.title="下载矢量长图";png.title="下载高清 PNG";
-  svg.setAttribute("aria-label","导出流程图 SVG");png.setAttribute("aria-label","导出流程图 PNG");
-  svg.prepend(icon("download"),el("span","导出"));
+  svg.id="saveSvg";png.id="export";svg.title=tr("Download vector chart","下载矢量长图");png.title=tr("Download high-resolution PNG","下载高清 PNG");
+  svg.setAttribute("aria-label",tr("Export flow chart as SVG","导出流程图 SVG"));png.setAttribute("aria-label",tr("Export flow chart as PNG","导出流程图 PNG"));
+  svg.prepend(icon("download"),el("span",tr("Export","导出")));
   $("theme").after(el("span","","split"),svg,png);
-  const tools=el("div","");tools.id="graphTools";tools.setAttribute("aria-label","长图缩放");
-  for(const [id,text,name] of [["zoomOut","−","缩小"],["zoomFit","100%","适应宽度"],["zoomIn","+","放大"]]){
+  const tools=el("div","");tools.id="graphTools";tools.setAttribute("aria-label",tr("Chart zoom","长图缩放"));
+  for(const [id,text,name] of [["zoomOut","−",tr("Zoom out","缩小")],["zoomFit","100%",tr("Fit width","适应宽度")],["zoomIn","+",tr("Zoom in","放大")]]){
     const b=el("button",text);b.id=id;b.title=name;b.setAttribute("aria-label",name);tools.append(b);
   }
   $("overview").after(tools);
@@ -282,7 +282,7 @@ function standaloneChart(){
       }
       pane.replaceChildren(svg);scaleGraph(zoom);pane.scrollTop=ratio*pane.scrollHeight;
     }catch(error){
-      if(rev===chartRevision)pane.replaceChildren(el("p","无法显示长图："+error.message,"sub"));
+      if(rev===chartRevision)pane.replaceChildren(el("p",tr("Cannot display chart: ","无法显示长图：")+error.message,"sub"));
     }
   }
   new ResizeObserver(()=>{if(!pane.hidden&&layoutWidth!==pane.clientWidth)drawGraph()}).observe(pane);
@@ -314,14 +314,14 @@ function standaloneChart(){
           save(blob,stem+(pages>1?"-"+(page+1):"")+".png");
         }finally{URL.revokeObjectURL(url)}
       }
-    }catch(error){notify("导出失败："+error.message)}
+    }catch(error){notify(tr("Export failed: ","导出失败：")+error.message)}
     finally{$("saveSvg").disabled=$("export").disabled=false}
   }
   return {draw:drawGraph,toggle(show){
     pressed(mode,show);
     if(show){
       if(narrow.matches)sidebar(false);
-      zoom=1;pane.replaceChildren(el("p","正在准备矢量长图…","sub"));
+      zoom=1;pane.replaceChildren(el("p",tr("Preparing vector chart…","正在准备矢量长图…"),"sub"));
       pane.scrollTop=0;drawGraph();
     }else{
       chartRevision++;pane.replaceChildren();

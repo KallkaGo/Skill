@@ -1,4 +1,4 @@
 interface:
-  display_name: "RDC 帧流程与贡献追踪"
-  short_description: "从画面、事件或资源出发，解释绘制变化、数据来源和关键算法"
-  default_prompt: "用 $rdc-render-explain 分析这份 RDC，解释我关注的画面变化是怎么产生的。"
+  display_name: "RenderDoc Frame Analysis"
+  short_description: "Trace pixel changes and resource use across draw calls"
+  default_prompt: "Use $rdc-render-explain to analyze this RenderDoc capture and explain what caused the visual change I’m interested in."

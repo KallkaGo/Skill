@@ -31,8 +31,8 @@ const flowGraph=(()=>{
   }
   function label(){
     const back=panel.hidden&&node===current;
-    $("flowMode").querySelector("span").textContent=back?"返回 Flow":"Flow";
-    $("flowMode").setAttribute("aria-label",back?"返回 Flow":"Flow 资源画布");
+    $("flowMode").querySelector("span").textContent=back?tr("Back to Flow","返回 Flow"):"Flow";
+    $("flowMode").setAttribute("aria-label",back?tr("Back to Flow","返回 Flow"):tr("Resource flow canvas","Flow 资源画布"));
   }
   function inspectView(v){
     open(node.views.indexOf(v));
@@ -48,22 +48,22 @@ const flowGraph=(()=>{
     const bound=node.ops?.find(o=>o.eid===node.eid)?.bound;
     if(data.firstLook&&output){
       for(const [slot,rid] of Object.entries(bound?.rt_slots||{})){
-        resource(rid).usage="RT "+slot+" · 颜色附件";
+        resource(rid).usage="RT "+slot+tr(" · Color attachment"," · 颜色附件");
       }
     }
     const depth=bound?.depth;
     if(depth){
       const state=bound.depth_state,stencil=bound.stencil_state;
-      const tests=[state?.enabled&&"深度",stencil?.enabled&&"模板"].filter(Boolean);
-      const writes=[state?.write&&"深度",bound.stencil_writable&&"模板"].filter(Boolean);
-      if(!output&&(tests.length||node.reads?.includes(depth)))resource(depth).usage=tests.length?tests.join(" / ")+"测试":"深度 / 模板附件";
+      const tests=[state?.enabled&&tr("Depth","深度"),stencil?.enabled&&tr("Stencil","模板")].filter(Boolean);
+      const writes=[state?.write&&tr("Depth","深度"),bound.stencil_writable&&tr("Stencil","模板")].filter(Boolean);
+      if(!output&&(tests.length||node.reads?.includes(depth)))resource(depth).usage=tests.length?tests.join(" / ")+tr(" test","测试"):tr("Depth / stencil attachment","深度 / 模板附件");
       if(output&&(writes.length||node.writes?.includes(depth)||node.io?.outputs?.[depth]))
-        resource(depth).usage=writes.length?writes.join(" / ")+" · 允许写入":"深度 / 模板附件";
+        resource(depth).usage=writes.length?writes.join(" / ")+tr(" · Writable"," · 允许写入"):tr("Depth / stencil attachment","深度 / 模板附件");
     }
     if(!output)for(const [stage,packet] of Object.entries(bound?.stages||{})){
       for(const [usage,slot,,rid] of packet.slots){
         if(usage==="srv"&&!node.views?.some(v=>v.rid===rid)){
-          resource(rid).usage=stage.toUpperCase()+" "+(slot==null?"SRV":"t"+slot)+(data.firstLook?"":" · 无预览");
+          resource(rid).usage=stage.toUpperCase()+" "+(slot==null?"SRV":"t"+slot)+(data.firstLook?"":tr(" · No preview"," · 无预览"));
         }
       }
     }
@@ -92,13 +92,13 @@ const flowGraph=(()=>{
   }
   function column(output,views){
     const rows=resources(output,views),col=el("div","","flowColumn"+(output?" out":""));
-    const heading=el("h3",output?"输出":"输入"),noImage=rows.filter(r=>!r.view).length;
-    const summary=data.firstLook?rows.length+" 项绑定":
-      noImage?rows.length-noImage+" 张预览 · "+noImage+" 项绑定":String(rows.length);
+    const heading=el("h3",output?tr("Outputs","输出"):tr("Inputs","输入")),noImage=rows.filter(r=>!r.view).length;
+    const summary=data.firstLook?quantity(rows.length,"binding"," 项绑定"):
+      noImage?quantity(rows.length-noImage,"preview"," 张预览")+" · "+quantity(noImage,"binding"," 项绑定"):String(rows.length);
     heading.append(el("span",summary));col.append(heading);
     const tight=world.classList.contains("compact");
     const limit=Math.max(3,Math.floor((viewport.clientHeight-182)/(tight?68:94))),more=expanded.has(output);
-    if(!rows.length)col.append(el("span",node.ops?.every(op=>op.empty)?"零工作量":"未收录资源","sub"));
+    if(!rows.length)col.append(el("span",node.ops?.every(op=>op.empty)?tr("Zero work","零工作量"):tr("No resources recorded","未收录资源"),"sub"));
     for(const {view:v,rid,links,usage,evidence} of rows.slice(0,more?rows.length:limit)){
       const card=el("div","","flowCard");card.dataset.rid=rid;
       const tone=evidence?evidenceTone(evidence):links.length?"proven":"bound";
@@ -107,13 +107,13 @@ const flowGraph=(()=>{
       asset.className="flowAsset";
       if(v&&v===view)asset.classList.add("selectedResource");
       if(v)asset.append(textureThumb(v));
-      const name=v?bindingName(v):usage||(output?"阶段输出":"阶段输入");
+      const name=v?bindingName(v):usage||(output?tr("Stage output","阶段输出"):tr("Stage input","阶段输入"));
       const title=v?.slot!=null&&evidence?"RT "+v.slot:
-        v?.label.startsWith("深度")&&v.label.includes(" · 模板")?"深度 / 模板":name;
+        v?.label.startsWith(tr("Depth","深度"))&&v.label.includes(tr(" · Stencil"," · 模板"))?tr("Depth / stencil","深度 / 模板"):name;
       const alias=!output&&materialName(node,rid);
       const label=el("span",alias||title);
       const meta=el("small",(alias?title+" · ":"")+short(rid));
-      if(evidence?.external)meta.append(el("em","外部输入"));
+      if(evidence?.external)meta.append(el("em",tr("External input","外部输入")));
       label.append(meta);asset.append(label);
       if(evidence){
         card.dataset.state=evidence.state;
@@ -124,17 +124,17 @@ const flowGraph=(()=>{
       if(evidence){
         const detail=ioDetail(node,rid,evidence);
         if(detail)asset.title+="\n"+detail;
-        if(evidence.state==="code")asset.title+="\n代码中的读取路径，具体像素取决于分支。";
-        if(evidence.overwrite)asset.title+="\n写入的通道不需要旧颜色参与混合。";
-        if(evidence.external)asset.title+="\n外部输入：截至本次使用，帧内没有更早的写入记录。";
+        if(evidence.state==="code")asset.title+=tr("\nThis read appears in the code. Branches determine which pixels use it.","\n代码中的读取路径，具体像素取决于分支。");
+        if(evidence.overwrite)asset.title+=tr("\nWritten channels do not need the previous color for blending.","\n写入的通道不需要旧颜色参与混合。");
+        if(evidence.external)asset.title+=tr("\nExternal input: no earlier write was recorded in this frame.","\n外部输入：截至本次使用，帧内没有更早的写入记录。");
       }
-      if(v)asset.title+="\n查看大图";
+      if(v)asset.title+=tr("\nOpen full preview","\n查看大图");
       card.append(asset);
       if(links.length>1){
         const chooser=el("select","","flowLink");
-        const direction=output?"下游":"上游";
-        chooser.setAttribute("aria-label",short(rid)+" 的"+direction+"绘制");
-        chooser.add(new Option("查看"+direction+" · "+links.length+" 笔",""));
+        const direction=output?tr("downstream","下游"):tr("upstream","上游");
+        chooser.setAttribute("aria-label",short(rid)+tr(" "," 的")+direction+tr(" draws","绘制"));
+        chooser.add(new Option(tr("View ","查看")+direction+" · "+quantity(links.length,"draw"," 笔"),""));
         for(const [stage,why] of links){
           const option=new Option("E"+stage.eid+" · "+stage.title,stage.eid);
           option.title=why;chooser.add(option);
@@ -151,7 +151,7 @@ const flowGraph=(()=>{
       col.append(card);
     }
     if(rows.length>limit){
-      const toggle=btn(more?"收起":"展开其余 "+(rows.length-limit)+" 项",()=>{
+      const toggle=btn(more?tr("Collapse","收起"):tr("Show remaining ","展开其余 ")+quantity((rows.length-limit),"item"," 项"),()=>{
         if(more)expanded.delete(output);else expanded.add(output);
         draw();
       });
@@ -169,7 +169,7 @@ const flowGraph=(()=>{
     const [outputs,inputs]=viewGroups(node.views||[]);
     const left=column(false,inputs),right=column(true,outputs);
     const center=el("div","","flowCore");
-    const count=node.ops?.length?" · "+node.ops.length+" 个事件":"";
+    const count=node.ops?.length?" · "+quantity(node.ops.length,"event"," 个事件"):"";
     center.append(el("span",idLabel(node)+count,"mono"),el("h2",node.title));
     const shown=view?.role==="input"?(outputs.find(v=>!v.unwritten)||view):view;
     if(shown){
@@ -177,11 +177,11 @@ const flowGraph=(()=>{
       picture.append(textureThumb(shown),el("span",shown.label+" · "+short(shown.rid)));
       center.append(picture);
     }
-    if(node.story)center.append(el("p",node.story[1]+"　"+node.story[2],"flowPlain"));
+    if(node.story)center.append(el("p",storyText(node.story.slice(1),"　"),"flowPlain"));
     else if(!view)center.append(el("p",node.note));
     const evidence=Object.keys(node.io?.inputs||{}).length||Object.keys(node.io?.outputs||{}).length||
       sourceRelations(node).length;
-    const detail=btn(data.firstLook?"查看绑定":evidence?"查看读写详情":"查看阶段详情",()=>{
+    const detail=btn(data.firstLook?tr("View bindings","查看绑定"):evidence?tr("View reads and writes","查看读写详情"):tr("View stage details","查看阶段详情"),()=>{
       open();
       if(data.firstLook)$("eventJump").click();
       else if(evidence){$("sources").open=true;$("sources").scrollIntoView({block:"start"})}

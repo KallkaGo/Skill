@@ -3,6 +3,7 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
 
+from language import tr
 from attachments import color_target, has_stencil, ps_written_slots, stencil_label, stencil_may_write
 from contributions import known_outputs, review_sources
 
@@ -21,11 +22,11 @@ def _bound_uavs(bound):
 
 
 def mrt_unwritten_reason(row, slot_num, rid):
-    """Return '未写入' or '未输出' if a bound RT slot is provably unwritten, else None."""
+    """Explain why a bound RT slot cannot be written, or return None if uncertain."""
     if not row or row.get("type") != "Draw":
         return None
     if empty_work(row.get("name", "")):
-        return "未写入"
+        return tr("Not written", "未写入")
     bound = row.get("bound") or {}
     if "stage_textures" not in bound:
         return None
@@ -34,10 +35,10 @@ def mrt_unwritten_reason(row, slot_num, rid):
     if rid in _bound_uavs(bound):
         return None
     if color_target(bound, slot_num).get("write_mask") == 0:
-        return "未写入"
+        return tr("Not written", "未写入")
     ps_slots = ps_written_slots(bound)
     if ps_slots is not None and slot_num not in ps_slots:
-        return "未输出"
+        return tr("No output", "未输出")
     return None
 
 
@@ -124,6 +125,16 @@ def event_summary(row):
     return event
 
 
+def depth_label(bound):
+    writable = (bound.get("depth_state") or {}).get("write")
+    label = {True: tr("Depth writable", "深度可写"), False: tr("Depth read-only", "深度只读")}.get(
+        writable, tr("Depth / Stencil", "深度 / 模板"))
+    if has_stencil(bound) and writable is not None and (bound.get("stencil_state") or {}).get("enabled") is not None:
+        label += " · " + (tr("Stencil writable", "模板可写") if stencil_may_write(bound)
+                          else tr("Stencil writes disabled", "模板禁写"))
+    return label
+
+
 def add_previews(node, row, *, include_depth=False):
     """Enrich inspected anchors only. Never use the capped in_tex list for slot numbers."""
     bound = row.get("bound") or {}
@@ -136,7 +147,7 @@ def add_previews(node, row, *, include_depth=False):
         unwritten = mrt_unwritten_reason(row, slot_num, rid)
         view = next((v for v in views if v["rid"] == rid and v.get("slot", slot_num) == slot_num), None)
         if view is None:
-            label = f"颜色附件 {slot} · {unwritten}" if unwritten else f"颜色附件 {slot}"
+            label = tr(f"Color attachment {slot}", f"颜色附件 {slot}") + (f" · {unwritten}" if unwritten else "")
             view = dict(rid=rid, label=label)
             # Keep every MRT slot visible in the group while bounding secondary/unwritten RT preview size.
             if slot_num > 0 or unwritten:
@@ -155,11 +166,8 @@ def add_previews(node, row, *, include_depth=False):
     if (depth and depth not in existing and (include_depth or not bound.get("rt") or depth in node.get("writes", []))
             and meta.get("arr", 1) == meta.get("ms", 1) == 1):
         writable = (bound.get("depth_state") or {}).get("write")
-        label = {True: "深度可写", False: "深度只读"}.get(writable, "深度 / 模板")
         stencil = (bound.get("stencil_state") or {}).get("enabled")
-        if has_stencil(bound) and writable is not None and stencil is not None:
-            label += " · " + ("模板可写" if stencil_may_write(bound) else "模板禁写")
-        view = dict(rid=depth, label=label)
+        view = dict(rid=depth, label=depth_label(bound))
         if (writable is False and depth not in node.get("writes", [])
                 and not (stencil is True and stencil_may_write(bound))):
             view.update(role="input", thumb=512)
@@ -195,20 +203,20 @@ def first_look_node(row, flip_y):
     node = dict(eid=row["eid"], title=marker or row["name"],
                 ops=[op], views=[], code=[], writes=list(dict.fromkeys(known_outputs(row))))
     if not bound or op.get("empty"):
-        node["note"] = ("间接参数为零，没有执行绘制或计算。" if op.get("empty") else
-                        "没有取得输出绑定。展开事件查看具体原因。")
+        node["note"] = (tr("Zero indirect arguments: no draw or dispatch ran.", "间接参数为零，没有执行绘制或计算。") if op.get("empty") else
+                        tr("Output bindings unavailable. Expand the event for details.", "没有取得输出绑定。展开事件查看具体原因。"))
         return node
     # Use stage texture records for UAVs. Summary-only UAVs can be buffers.
     candidates = {}
     add_previews(candidates, row, include_depth=True)
     outputs = [v for v in candidates.get("views", ()) if v.get("role") != "input" and not v.get("unwritten")]
     if not outputs:
-        node["note"] = "没有适合直接预览的输出纹理。展开事件查看实际绑定。"
+        node["note"] = tr("No output texture to preview. Expand the event to see the bindings.", "没有适合直接预览的输出纹理。展开事件查看实际绑定。")
         return node
     view = min(outputs, key=lambda v: (v["rid"] == bound.get("depth"), v.get("slot", float("inf"))))
     view.pop("thumb", None)
-    node["note"] = row["name"] if marker else "主图取自" + view["label"] + "。"
-    view.update(flipY=flip_y, label=view["label"] + " · 累计结果")
+    node["note"] = row["name"] if marker else tr(f"Preview: {view['label']}.", f"主图取自{view['label']}。")
+    view.update(flipY=flip_y, label=view["label"] + tr(" · Cumulative result", " · 累计结果"))
     node["views"].append(view)
     return node
 
@@ -333,7 +341,7 @@ def sections(scan):
                 until = i + parent["stats"]["child"] + 1
             continue
         if name.startswith("Present("):
-            key, title = ("present", eid), "呈现画面"
+            key, title = ("present", eid), tr("Presented image", "呈现画面")
         elif parent:
             key, title = ("pass", parent["eid"]), parent["pass"]
         else:
@@ -364,12 +372,13 @@ def overview(scan, stamp):
     if not nodes:
         raise ValueError("No events to show in this range")
     api = scan["api"].split(".")[-1]
-    info = " · ".join(f"{totals[k]:,} {k}" for k in (*WORK, "Copy", "Clear") if totals[k])
+    info = " · ".join(tr(f"{k} × {totals[k]:,}", f"{totals[k]:,} {k}")
+                      for k in (*WORK, "Copy", "Clear") if totals[k])
     if not info:
-        info = f"{len(scan['actions'])} 个动作"
+        info = tr(f"Actions: {len(scan['actions'])}", f"{len(scan['actions'])} 个动作")
     first = next((n for n in nodes if any(e[1] in WORK for e in n["events"])), nodes[0])
     return dict(capture=stamp, mode="overview", title=f"{stamp['name']} · {api}", start=first["eid"],
-                summary=f"{info}。按事件目录分组，概览不加载绑定或 Shader。",
+                summary=tr(f"{info}. Grouped by event hierarchy. The overview skips bindings and shaders.", f"{info}。按事件目录分组，概览不加载绑定或 Shader。"),
                 images={}, nodes=nodes)
 
 

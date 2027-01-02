@@ -2,6 +2,7 @@
 from collections import defaultdict
 import json
 
+from language import tr
 from attachments import comparison_name, old_color_needed
 from contributions import branches, follow, known_outputs, local_answer, requested_sources
 from diagnostics import diagnose, needs_state
@@ -205,14 +206,14 @@ async def _diagnose_tests(query, row, links, traces):
         trace = test_sample(link, row, traces)
         if trace:
             if trace["sampling"].get("method") == "probe_pixels" and not trace.get("replay_epoch"):
-                row.setdefault("source_gaps", []).append("像素取证缺少回放代次，不能合并诊断")
+                row.setdefault("source_gaps", []).append(tr("Pixel evidence lacks a replay epoch. Diagnostics were not merged.", "像素取证缺少回放代次，不能合并诊断"))
                 continue
             epochs.add(trace.get("replay_epoch"))
     if not epochs:
         return
     epochs.discard(None)
     if len(epochs) > 1:
-        row.setdefault("source_gaps", []).append("像素来自不同回放代次，未合并诊断")
+        row.setdefault("source_gaps", []).append(tr("Pixels come from different replay epochs. Diagnostics were not merged.", "像素来自不同回放代次，未合并诊断"))
         return
     diagnosis = await diagnose(query, row, expected_epoch=next(iter(epochs), None))
     row["diagnosis"] = diagnosis
@@ -275,7 +276,7 @@ async def _fill_roots(query, active, anchors, known):
         eid = row["eid"]
         if not row.get("bound"):
             row.pop("follow", None)
-            row["source_gaps"] = [row.get("error") or "缺少精查绑定"]
+            row["source_gaps"] = [row.get("error") or tr("Detailed bindings unavailable", "缺少精查绑定")]
             continue
         node = anchors[eid]
         roles = report_branches(row, node)
@@ -385,7 +386,7 @@ async def complete_sources(query, cache, spec, rows, details, traces, *, hops, m
                      focused={e: sorted(requested_sources(n)) for e, n in anchors.items() if n["sourceScope"] == "focused"},
                      followed=[r["eid"] for r in roots], upstream=[r["eid"] for r in upstream],
                      added=discovery["added"], query_budget=cache.work(), stops=len(discovery["stops"]),
-                     limits=[s for s in discovery["stops"] if "上限" in s["reason"] or "回溯层数" in s["reason"]],
+                     limits=[s for s in discovery["stops"] if s.get("limit")],
                      diagnoses={r["eid"]: r["diagnosis"]["status"] for r in active if "diagnosis" in r})
     # An unrelated root in a broad receipt isn't a new stage in this report.
     witnesses = {link["from"] for links in offers.values() for link in links}

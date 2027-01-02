@@ -15,7 +15,8 @@ from draw_notes import comparison_hints, measured, pipeline, related_draws
 from effect_focus import display_view
 from evidence import verify
 from fusion import FusionError, SessionFailure, inspect_bindings, timeline_mode, unwrap
-from overview import WORK, add_previews, empty_work, mrt_unwritten_reason, selected_rows
+from language import tr
+from overview import WORK, add_previews, depth_label, empty_work, mrt_unwritten_reason, selected_rows
 from pixels import FAILURES, component, failed, group_fragments, index_trace
 from readings import expand_steps
 from sources import proposals
@@ -89,7 +90,10 @@ def repeated_runs(actions, minimum=3):
 
 def repeat_hints(actions):
     for group in repeated_runs(actions):
-        yield f"E{group[0]['eid']}–E{group[-1]['eid']} 连续 {len(group)} 次：提交量、程序、所列纹理和目标相同，另查常量与中间效果。"
+        span = f"E{group[0]['eid']}–E{group[-1]['eid']}"
+        yield tr(f"{span}: {len(group)} consecutive calls match in counts, shaders, listed textures and targets. "
+                 "Check constants and intermediate results separately.",
+                 f"{span} 连续 {len(group)} 次：提交量、程序、所列纹理和目标相同，另查常量与中间效果。")
 
 
 def series_notes(index, evidence, nodes):
@@ -114,10 +118,14 @@ def series_notes(index, evidence, nodes):
         if not common:
             continue
         changed = [k for k in sorted(common) if len({v[k][0] for v in values}) > 1]
-        summary = (f"E{first}–E{last} 连续 {len(rows)} 次提交，共同取得的 {len(common)} 个常量分量中，"
-                   f"{len(common)-len(changed)} 个原始位相同，{len(changed)} 个变化。")
+        same = len(common) - len(changed)
+        summary = tr(f"E{first}–E{last}: {len(rows)} consecutive calls. Constant components measured across "
+                     f"all calls: {len(common)} ({same} bitwise identical, {len(changed)} changed).",
+                     f"E{first}–E{last} 连续 {len(rows)} 次提交，共同取得的 {len(common)} 个常量分量中，"
+                     f"{same} 个原始位相同，{len(changed)} 个变化。")
         if gaps or any(len(v) != len(common) for v in values):
-            summary += "有缺测或不可比的分量，未计入相同项。"
+            summary += tr(" Missing or incomparable components are excluded from the match count.",
+                          "有缺测或不可比的分量，未计入相同项。")
         for k in changed[:4]:
             sequence = [v[k] for v in values]
             labels = [v for _, v in sequence]
@@ -125,9 +133,10 @@ def series_notes(index, evidence, nodes):
                 labels = ["0x"+bits for bits, _ in sequence]
             if len(labels) > 6:
                 labels = labels[:3] + ["…"] + labels[-2:]
-            summary += f" {k[0].upper()} {k[1]}（{k[4]}）：{' → '.join(labels)}。"
+            sequence_text = " → ".join(labels)
+            summary += f" {k[0].upper()} {k[1]}" + tr(f" ({k[4]}): {sequence_text}.", f"（{k[4]}）：{sequence_text}。")
         if len(changed) > 4:
-            summary += "其余变化见逐笔常量。"
+            summary += tr(" See the per-call constants for other changes.", "其余变化见逐笔常量。")
         notes[first] = summary
     return notes
 
@@ -149,11 +158,14 @@ def composite_hints(rows):
             shared = sampled & siblings[target]
             if shared and color_target(b, slot).get("enabled"):
                 reads = ",".join(sorted(map(short, shared)))
-                yield f"E{row['eid']} 叠加候选：重新绑定先前的 MRT 附件 {reads}，混合回 {short(target)}。"
+                yield tr(f"E{row['eid']} possible composite: earlier MRT attachments {reads} are bound again "
+                         f"for blending into {short(target)}.",
+                         f"E{row['eid']} 叠加候选：重新绑定先前的 MRT 附件 {reads}，混合回 {short(target)}。")
             for rid in intermediates:
                 src, inputs = outputs[rid]
                 if target in inputs:
-                    yield f"E{src} → E{row['eid']} 回写候选：{short(target)} → {short(rid)} → {short(target)}。"
+                    path = f"{short(target)} → {short(rid)} → {short(target)}"
+                    yield f"E{src} → E{row['eid']}" + tr(f" possible write-back: {path}.", f" 回写候选：{path}。")
         attachments = set(colors.values())
         for target in attachments:
             siblings[target].update(attachments - {target})
@@ -163,19 +175,23 @@ def composite_hints(rows):
 
 def inventory(rows, *, actions=None):
     brief = actions is not None
-    lines = ["EID | 提交量 正反面 | Shader | 颜色 / 深度 / UAV | 绑定的纹理（非采样证明）"]
+    lines = [tr("EID | Counts and culling | Shaders | Color / depth / UAV | Bound textures (not proof of sampling)",
+                "EID | 提交量 正反面 | Shader | 颜色 / 深度 / UAV | 绑定的纹理（非采样证明）")]
     if brief:
         total = sum(r["type"] in WORK and not empty_work(r["name"]) for r in actions)
         if len(rows) < total:
-            lines.append(f"抽样 {len(rows)}/{total} 笔 Draw / Dispatch，其余事件见 JSON 索引，未抽中不代表无贡献。")
+            lines.append(tr(f"Sampled {len(rows)}/{total} draw and dispatch calls. Other events in the JSON index "
+                            "may also contribute.",
+                            f"抽样 {len(rows)}/{total} 笔 Draw / Dispatch，其余事件见 JSON 索引，未抽中不代表无贡献。"))
         lines.extend(composite_hints(rows))
         lines.extend(repeat_hints(actions))
-        lines.extend(f"E{src} / E{eid} 对照候选：{cue}，目标绑定相同。"
+        lines.extend(tr(f"E{src} / E{eid} comparison candidate: {cue}, same targets bound.",
+                        f"E{src} / E{eid} 对照候选：{cue}，目标绑定相同。")
                      for src, eid, cue in related_draws(rows))
     for row in rows:
         b = row.get("bound")
         if not b:
-            lines.append(f"E{row['eid']} {row.get('error') or '无绑定'}")
+            lines.append(f"E{row['eid']} " + (row.get("error") or tr("No bindings", "无绑定")))
             continue
         names = b.get("shader_names") or {}
         programs = " ".join(k + short(v) + (":" + " ".join(names[k].splitlines())[:100] if k in names else "")
@@ -183,7 +199,7 @@ def inventory(rows, *, actions=None):
         slots = b.get("rt_slots") or {}
         rt = ",".join(f"RT{s}={short(r)}" for s, r in slots.items())
         if len(slots) != len(b["rt"]):
-            rt = "槽位不全:" + ",".join(map(short, b["rt"]))
+            rt = tr("Incomplete slots: ", "槽位不全:") + ",".join(map(short, b["rt"]))
         depth = short(b.get("depth"))
         targets = f"{rt or '-'} / {depth} / {','.join(map(short,b['uav'])) or '-'}"
         inputs = []
@@ -194,10 +210,11 @@ def inventory(rows, *, actions=None):
                 name = (t.get("resource_name") or "").replace("\n", " ")[:70]
                 inputs.append(f"{stage}{label}{reg}={short(t['rid'])}" + (f":{name}" if name else ""))
             if not packet["complete"] or packet["errors"]:
-                inputs.append(stage+"不完整")
+                inputs.append(stage + tr(" incomplete", "不完整"))
         size = (b.get("counts") or {}).get("idx") or b.get("counts") or "-"
         face = (b.get("rasterizer") or {}).get("cull", "-")
-        label = f"E{row['eid']} | {size} 剔{face} | {programs} | {targets} | "
+        cull = tr("cull ", "剔")
+        label = f"E{row['eid']} | {size} {cull}{face} | {programs} | {targets} | "
         if brief and len(inputs) > 4:
             inputs = inputs[:4]+[f"…{len(inputs)-4}"]
         blends = {s: color_target(b, int(s)) for s in slots}
@@ -205,14 +222,16 @@ def inventory(rows, *, actions=None):
             for slot, color in blends.items():
                 if color.get("enabled"):
                     c = color.get("color") or {}
-                    label += f"RT{slot} {c.get('op','?')}({c.get('src','?')},{c.get('dst','?')}) 写掩码{color.get('write_mask','?')} | "
+                    label += f"RT{slot} {c.get('op','?')}({c.get('src','?')},{c.get('dst','?')}) "
+                    label += tr("write mask ", "写掩码") + f"{color.get('write_mask','?')} | "
         lines.append(label + " ".join(inputs))
         if not brief:
             state = b.get("depth_state") or {}
-            detail = f"深度 {state} 模板 {stencil_label(b)} " if b.get("depth") else ""
+            detail = (tr(f"Depth {state} Stencil ", f"深度 {state} 模板 ") + stencil_label(b) + " "
+                      if b.get("depth") else "")
             detail += " ".join(f"RT{s} {color}" for s, color in blends.items() if color)
             if b.get("truncated_fields"):
-                detail += f" 摘要截断 {b['truncated_fields']}"
+                detail += tr(" Truncated fields: ", " 摘要截断 ") + str(b["truncated_fields"])
             if detail:
                 lines.append("  "+detail)
     return "\n".join(lines)
@@ -351,10 +370,12 @@ def _stencil_pairs(markers, colors, bound, color_plane, size, matches, points):
             ranked.append((dedicated, count, origin, mask, color))
     for _, count, origin, mask, color in sorted(ranked, reverse=True)[:2]:
         slot, rid = targets[color]
-        label = f"空间候选 RT{slot} 与 E{origin} 模板变化交集 {count}"
+        label = tr(f"Spatial candidate: RT{slot} and E{origin} stencil changes overlap at {count} pixels",
+                   f"空间候选 RT{slot} 与 E{origin} 模板变化交集 {count}")
         candidates = []
-        for area, name in ((mask & color, "交集"), (mask & ~color, "仅前次模板变化"),
-                           (color & ~mask, "仅本次颜色变化")):
+        for area, name in ((mask & color, tr("overlap ", "交集")),
+                           (mask & ~color, tr("earlier stencil change only ", "仅前次模板变化")),
+                           (color & ~mask, tr("current color change only ", "仅本次颜色变化"))):
             if area and len(candidates) < 2:
                 p = pick(area, rid)
                 candidates.append(p)
@@ -408,11 +429,11 @@ def _observations(active, masks, infos, *, regions=None, flip_y=False, probe_eid
             counts = delta["change"]["planes"]
             name = "RT"+str(slot) if slot != "DS" else "DS"
             if delta["change"].get("basis") == "preview":
-                name += "预览"
+                name += tr(" preview", "预览")
             channels = (("D", "R"), ("S", "G")) if slot == "DS" else (("RGB", "RGB"), ("A", "A"))
             labels.append(name+" "+"/".join(f"{label}:{counts[k][1]}" for label, k in channels if k in counts))
             if pair := delta["change"].get("transition"):
-                labels[-1] += f" 模板 {pair[0]}→{pair[1]}"
+                labels[-1] += tr(" Stencil ", " 模板 ") + f"{pair[0]}→{pair[1]}"
         # The locator and probes use the same full-resolution masks.
         decoded = {}
 
@@ -455,7 +476,8 @@ def _observations(active, masks, infos, *, regions=None, flip_y=False, probe_eid
         if primary:
             hit = _inside(primary)
             candidates = [hit]
-            labels.append(f"命中{hit} 框{primary.getbbox()}")
+            bounds = primary.getbbox()
+            labels.append(tr(f"hit {hit} bounds {bounds}", f"命中{hit} 框{bounds}"))
             # A depth change elsewhere does not explain the colour at this hit.
             depth_written = (state.get("write") is True and depth and depth.size == primary.size
                              and depth.getpixel(hit))
@@ -465,7 +487,7 @@ def _observations(active, masks, infos, *, regions=None, flip_y=False, probe_eid
                 control = _control(primary, hit)
                 if control:
                     candidates.append(control)
-                    labels.append(f"邻近未变{control}")
+                    labels.append(tr("unchanged neighbor ", "邻近未变") + str(control))
             elif probe and gate:
                 gate_control = _control(primary, hit)
             if current:
@@ -504,7 +526,7 @@ def _observations(active, masks, infos, *, regions=None, flip_y=False, probe_eid
                 if slot == primary_slot and origin == previous_marker:
                     gate_control = None
         if gate_control:
-            labels.append(f"邻近未变{gate_control}")
+            labels.append(tr("unchanged neighbor ", "邻近未变") + str(gate_control))
             collect(rt, primary, [gate_control])
             collect(dsv, primary, [gate_control])
         previous_marker = eid if marker else None
@@ -525,7 +547,8 @@ def _observations(active, masks, infos, *, regions=None, flip_y=False, probe_eid
     if regions and active:
         with regions.open("xb") as f:
             atlas.save(f, "PNG", compress_level=1)
-    return {f"像素 {rid}": dict(rid=rid, eid=ends[rid], points=list(xy)) for rid, xy in points.items()}, lines
+    return {tr(f"Pixel {rid}", f"像素 {rid}"): dict(rid=rid, eid=ends[rid], points=list(xy))
+            for rid, xy in points.items()}, lines
 
 
 def relation_hints(rows, traces):
@@ -544,7 +567,9 @@ def relation_hints(rows, traces):
             outside = branch_writers(traces, row, rid).keys() - known.keys()
             if outside:
                 events = " ".join(f"E{e}" for e in sorted(outside))
-                yield f"E{eid} resource:{short(rid)} 图外写入候选 {events}，用 focusSources 核对资源版本和分量。"
+                yield f"E{eid} resource:{short(rid)} " + tr(
+                    f"possible writers outside the graph: {events}. Check the version and components with focusSources.",
+                    f"图外写入候选 {events}，用 focusSources 核对资源版本和分量。")
         for link in proposals({"eid":eid}, row, known, known, by_rid):
             source, rid, proof = link["from"], link["rid"], link["proof"]
             use = proof["use"]
@@ -561,9 +586,13 @@ def relation_hints(rows, traces):
 def pixel_digest(traces, rows):
     picked = {r["eid"] for r in rows}
     ds = {r["bound"].get("depth") for r in rows}
-    lines = ["上游候选（用途:RID ← 先前写入点）。用 focusSources 核实时间线；resource 坐标不是采样位置。"]
+    lines = [tr("Upstream candidates (use:RID ← earlier write points). Verify timelines with focusSources. "
+                "The coordinates for resource links are not sample locations.",
+                "上游候选（用途:RID ← 先前写入点）。用 focusSources 核实时间线；resource 坐标不是采样位置。")]
     lines.extend(relation_hints(rows, traces))
-    lines.append("原始纹理坐标。首片元前值→末片元后值；方括号按片元统计失败标记，— 或省略不代表写入。")
+    lines.append(tr("Native texture coordinates. Value before the first fragment → value after the last. "
+                    "Brackets count failure flags per fragment. A dash or omission does not establish a write.",
+                    "原始纹理坐标。首片元前值→末片元后值；方括号按片元统计失败标记，— 或省略不代表写入。"))
     for name, trace in traces.items():
         rid, fmt = trace["rid"], trace["info"]["format"]
         channels = ("depth", "stencil") if rid in ds else tuple(c for c in "RGBA" if c in fmt.split("_")[0])
@@ -574,14 +603,15 @@ def pixel_digest(traces, rows):
         for xy, sample in trace["points"].items():
             prefix = f"{xy[0]},{xy[1]} "
             if not sample["complete"] or sample.get("conflicts"):
-                lines.append(prefix+"历史不完整或冲突，不能作为依据")
+                lines.append(prefix + tr("Incomplete or conflicting history; unusable as evidence.",
+                                         "历史不完整或冲突，不能作为依据"))
                 continue
             events = []
             for e, group in group_fragments(sample).items():
                 before, after = values(group[0].get("preMod")), values(group[-1].get("postMod"))
-                reasons = Counter("/".join(FAILURES[k] for k in failed(f)) or "—" for f in group)
-                if e not in picked and before == after and not any("Shader" in r for r in reasons):
+                if e not in picked and before == after and not any(f.get("shaderDiscarded") is True for f in group):
                     continue
+                reasons = Counter("/".join(FAILURES[k] for k in failed(f)) or "—" for f in group)
                 verdict = "" if reasons == {"—":1} else "["+",".join(
                     r if count == 1 else f"{r}×{count}" for r, count in reasons.items())+"]"
                 events.append(f"{e}{verdict}:{before}"+("→"+after if before != after else ""))
@@ -628,15 +658,22 @@ class Study:
         self.receipts, self.views, self.descriptors = {}, {}, {}
 
     def writing(self, nodes, rows, programs, summaries):
-        lines = ["连续提交 · 仅比较共同实测分量；逐笔差分见 .deltas.txt", *summaries.values(),
-                 "跨绘制对照 · 候选不代表同一对象或存在依赖；仅比较共同取得的数据",
+        lines = [tr("Consecutive calls · Compare only components measured across all calls. See .deltas.txt for each call.",
+                    "连续提交 · 仅比较共同实测分量；逐笔差分见 .deltas.txt"), *summaries.values(),
+                 tr("Draw comparisons · Matching data alone does not establish object identity or a dependency. "
+                    "Compare only measurements available for both calls.",
+                    "跨绘制对照 · 候选不代表同一对象或存在依赖；仅比较共同取得的数据"),
                  *comparison_hints(rows, nodes),
-                 "管线设置 · 自动进入空白 note；实际变化看差分，通过或拒绝看像素历史"]
+                 tr("Pipeline settings · Added automatically to empty notes. Check differences for actual changes "
+                    "and pixel history for pass/fail results.",
+                    "管线设置 · 自动进入空白 note；实际变化看差分，通过或拒绝看像素历史")]
         for node in nodes:
             row = rows[node["eid"]]
             if row["type"] == "Draw" and (text := pipeline(row["bound"])):
                 lines.append(f"E{row['eid']} {text}")
-        lines.append("处理句候选 · 作者确认普通绘制后才可用 null；导览、关键程序和因果说明仍须手写")
+        lines.append(tr("Suggested operations · Use null only after confirming a routine draw. "
+                        "Write the tour, key shader explanations and causal claims yourself.",
+                        "处理句候选 · 作者确认普通绘制后才可用 null；导览、关键程序和因果说明仍须手写"))
         for node in nodes:
             eid = node["eid"]
             op = ordinary_operation(rows[eid], programs)
@@ -652,7 +689,7 @@ class Study:
             dsv = b.get("depth")
             if 0 in row.get("_deltas", {}):
                 delta = row["_deltas"][0]
-                views.append(dict(rid=b["rt_slots"]["0"], label="颜色附件 0", slot=0,
+                views.append(dict(rid=b["rt_slots"]["0"], label=tr("Color attachment 0", "颜色附件 0"), slot=0,
                                   before=delta["deltaFrom"], isolate=True))
             if depth := row.get("_ds_delta"):
                 candidates = {}
@@ -674,7 +711,8 @@ class Study:
                     rid = (item.get("resource") or {}).get("rid")
                     if rid and loc.get("category") == "srv":
                         resources.append(f"{loc.get('stage')} t{loc.get('binding')}={short(rid)}")
-            summary.append(f"E{eid} 截断补查（只列描述符，非动态访问证明）：" + " ".join(resources)
+            summary.append(f"E{eid} " + tr("Truncation follow-up (descriptors only, not proof of access): ",
+                                         "截断补查（只列描述符，非动态访问证明）：") + " ".join(resources)
                            + " " + audit.get("reason", ""))
         write_text(self.out.with_suffix(".deltas.txt"), "\n".join(summary))
         self.phase("differences")
@@ -841,13 +879,15 @@ def _include_study(spec, data):
         else:
             row = rows[eid]
             bound = row["bound"]
-            title = "计算调度" if row["type"] == "Dispatch" else "绘制"
+            title = tr("Compute dispatch", "计算调度") if row["type"] == "Dispatch" else tr("Draw", "绘制")
             if bound.get("uav"):
-                title += f" · 绑定 {len(bound['uav'])} 个 UAV"
+                count = len(bound["uav"])
+                title += tr(f" · {count} UAV{'s' if count > 1 else ''} bound", f" · 绑定 {count} 个 UAV")
             elif bound.get("rt"):
-                title += f" · {len(bound['rt'])} 个颜色附件"
+                count = len(bound["rt"])
+                title += tr(f" · {count} color attachment{'s' if count > 1 else ''}", f" · {count} 个颜色附件")
             elif bound.get("depth"):
-                title += " · 深度模板附件"
+                title += tr(" · Depth/stencil attachment", " · 深度模板附件")
             node = dict(eid=eid, title=title)
             if chapter:
                 node["chapter"] = chapter
@@ -861,7 +901,7 @@ def apply_study(spec, data, programs):
     if data.get("schema") != "rdc-study/1":
         raise ValueError("--study expects a completed study receipt")
     spec.setdefault("flipOutputs", data["flipOutputs"])
-    valid = {r["eid"] for r in data["actions"]}
+    valid = {r["eid"]: r for r in data["actions"]}
     for node in spec["nodes"]:
         eid = node["eid"]
         if eid not in valid:
@@ -869,7 +909,18 @@ def apply_study(spec, data, programs):
         original = {v["rid"] for v in node.get("views", ())}
         for v in data["comparisons"].get(str(eid), ()):
             if v["rid"] not in original:
-                node.setdefault("views", []).append(dict(v))
+                view = dict(v)
+                bound = valid[eid].get("bound") or {}
+                # Only relabel generated comparisons; keep authored views and custom labels intact.
+                label = view.get("label", "")
+                if view.get("slot") == 0 and label in ("Color attachment 0", "颜色附件 0"):
+                    view["label"] = tr("Color attachment 0", "颜色附件 0")
+                elif view["rid"] == bound.get("depth"):
+                    base, _, suffix = label.partition(" · ")
+                    if (base in ("Depth writable", "Depth read-only", "Depth / Stencil", "深度可写", "深度只读", "深度 / 模板")
+                            and suffix in ("", "Stencil writable", "Stencil writes disabled", "模板可写", "模板禁写")):
+                        view["label"] = depth_label(bound)
+                node.setdefault("views", []).append(view)
         if "code" in node:
             node["code"] = [expand_steps(eid, c, programs) if "parts" in c else c for c in node["code"]]
     if spec.get("mode") == "region":
@@ -939,7 +990,8 @@ def fill_operations(spec, data, programs):
         if (not op or eid in key or any(node.get(k) for k in
                 ("guide", "materials", "links", "focusSources", "boundaries", "range", "code", "reads", "writes"))
                 or not _isolated(node.get("views", ()), op[2])):
-            raise ValueError(f"E{eid}: 请手写 story[1]；仅证据齐全的普通绘制可自动说明采样与输出状态")
+            raise ValueError(f"E{eid}: write story[1] manually; automatic sampling and output descriptions "
+                             "require a routine draw with complete evidence")
         story[1] = op[0]
         planned[eid] = op
     return planned
@@ -961,7 +1013,8 @@ def confirm_operations(planned, spec, rows, programs):
                 or not _isolated(views.values(), outputs)
                 or any(io.get("outputs", {}).get(rid, {}).get("state") not in ("written", "unchanged", "preview", "quiet")
                        or not (views[rid].get("change") or {}).get("planes") for rid in outputs)):
-            raise ValueError(f"E{eid}: 最终输入或逐通道差分不足以支持自动处理句，请核对并手写 story[1]")
+            raise ValueError(f"E{eid}: final inputs or per-channel differences do not support the proposed "
+                             "operation; review them and write story[1] manually")
 
 
 def _input_facts(bound, inputs):
@@ -969,22 +1022,26 @@ def _input_facts(bound, inputs):
     for rid, item in inputs.items():
         states = {s["state"] for s in item.get("slots", ())}
         if states:
-            label = "观测到访问" if "observed" in states else "有读取代码" if "code" in states else "仅见绑定"
+            label = (tr("Observed access", "观测到访问") if "observed" in states else
+                     tr("Read in shader code", "有读取代码") if "code" in states else tr("Binding only", "仅见绑定"))
             groups[label].append("#" + short(rid))
     count = sum(map(len, groups.values()))
-    summary = [f"记录到 {count} 张输入纹理的绑定"] if count else []
-    tests = [label for key, label in (("depth_state", "深度"), ("stencil_state", "模板"))
+    summary = [tr(f"The call bound {count} input texture{'s' if count > 1 else ''}",
+                  f"记录到 {count} 张输入纹理的绑定")] if count else []
+    tests = [label for key, label in (("depth_state", tr("depth", "深度")), ("stencil_state", tr("stencil", "模板")))
              if bound.get("depth") and (bound.get(key) or {}).get("enabled") is True]
     if tests:
-        summary.append("开启了" + "和".join(tests) + "测试")
-    details = [f"{label}的纹理：" + "、".join(ids) for label, ids in groups.items()]
-    return "，".join(summary or ["没有记录到纹理输入槽位"]) + "。", "；".join(details)
+        enabled = tr(" and ", "和").join(tests)
+        summary.append(tr(f"{enabled} testing was enabled", f"开启了{enabled}测试"))
+    details = [label + tr(": ", "的纹理：") + tr(", ", "、").join(ids) for label, ids in groups.items()]
+    sentence = tr("; ", "，").join(summary or [tr("No texture input slots were recorded", "没有记录到纹理输入槽位")])
+    return sentence[:1].upper() + sentence[1:] + tr(".", "。"), tr("; ", "；").join(details)
 
 
 def _output_facts(node, bound):
     slots = bound.get("rt_slots") or {}
     targets = [(f"RT{s}", rid) for s, rid in sorted(slots.items(), key=lambda pair: int(pair[0]))]
-    targets.extend(("颜色目标", rid) for rid in bound.get("rt", ()) if rid not in slots.values())
+    targets.extend((tr("Color target", "颜色目标"), rid) for rid in bound.get("rt", ()) if rid not in slots.values())
     uavs = dict.fromkeys(bound.get("uav", ()))
     for stage in bound.get("stages", {}).values():
         for usage, _, _, rid in stage["slots"]:
@@ -993,61 +1050,68 @@ def _output_facts(node, bound):
     targets.extend(("UAV", rid) for rid in uavs)
     depth = bound.get("depth")
     if depth:
-        targets.append(("深度附件", depth))
+        targets.append((tr("Depth attachment", "深度附件"), depth))
 
     views = {v["rid"]: v for v in node.get("views", ()) if v.get("role") != "input"}
     changes, other = defaultdict(list), defaultdict(list)
     changed, depth_channels, sampled, visible = [], [], [], []
     unresolved = False
+    separator = tr(", ", "、")
+    quiet = tr("No change in preview", "预览未见变化")
     for name, rid in targets:
         readonly = rid == depth and (bound.get("depth_state") or {}).get("write") is False
-        target = f"{name}（#{short(rid)}{'，深度只读' if readonly else ''}）"
+        suffix = tr(", depth read-only", "，深度只读") if readonly else ""
+        target = name + tr(" (#", "（#") + short(rid) + suffix + tr(")", "）")
         item = node["io"]["outputs"].get(rid, {})
         view = views.get(rid, {})
         planes = (view.get("change") or {}).get("planes")
         if item.get("state") in ("preview", "quiet"):
             values = channel_counts(planes, depth=rid == depth)
-            channels = "、".join(k for k, n in values.items() if n)
+            channels = separator.join(k for k, n in values.items() if n)
             if channels:
-                visible.append(channels if rid == depth else f"{name} 的 {channels}")
-            other[f"的{channels}预览有变化" if channels else "预览未见变化"].append(target)
+                visible.append(channels if rid == depth else name + tr(" ", " 的 ") + channels)
+            other[tr(f"Preview changed: {channels}", f"的{channels}预览有变化") if channels else quiet].append(target)
         elif planes and item.get("state") in ("written", "unchanged") and not item.get("sampleChannels"):
             before = view.get("deltaFrom", view.get("before"))
             values = channel_counts(planes, depth=rid == depth)
-            changes[before].append(target + "、".join(f"{k} {n:,}" for k, n in values.items()))
+            changes[before].append(target + tr(" ", "") + separator.join(f"{k} {n:,}" for k, n in values.items()))
             channels = [k for k, n in values.items() if n]
             if rid == depth:
-                depth_channels.extend(k + "值" for k in channels)
+                depth_channels.extend(k + tr(" values", "值") for k in channels)
             elif channels:
-                changed.append(f"{name} 的 {' 和 '.join(channels)} 值")
+                components = tr(" and ", " 和 ").join(channels)
+                changed.append(tr(f"{name} {components} values", f"{name} 的 {components} 值"))
         elif channels := item.get("sampleChannels"):
-            other[f"抽查点的 {channels} 值发生变化"].append(target)
-            sampled.append(f"{name} 的 {channels} 值")
+            other[tr(f"{channels} changed at sampled points", f"抽查点的 {channels} 值发生变化")].append(target)
+            sampled.append(tr(f"{name} {channels} values", f"{name} 的 {channels} 值"))
         else:
             if planes:
                 unresolved = True
-            label = item.get("label", "仅见绑定")
+            label = item.get("label", tr("Binding only", "仅见绑定"))
             if rid == depth and not item and bound.get("stencil_writable") is False:
-                label = "模板禁写"
+                label = tr("Stencil writes disabled", "模板禁写")
             other[label].append(target)
-    details = [f"对比 E{eid}，变化像素数：" + "；".join(items) for eid, items in changes.items()]
-    details.extend("、".join(items) + label for label, items in other.items())
+    details = [tr(f"Changed pixels vs. E{eid}: ", f"对比 E{eid}，变化像素数：") + tr("; ", "；").join(items)
+               for eid, items in changes.items()]
+    details.extend(separator.join(items) + tr(": ", "") + label for label, items in other.items())
     if len(changed) > 1:
-        changed = [f"{len(changed)} 个输出附件的存储值"]
+        changed = [tr(f"Stored values in {len(changed)} output attachments", f"{len(changed)} 个输出附件的存储值")]
     if changed or depth_channels:
-        result = "、".join(changed + depth_channels) + "发生变化。"
+        result = separator.join(changed + depth_channels) + tr(" changed.", "发生变化。")
     elif visible:
-        result = "预览中，" + ("多个输出附件" if len(visible) > 2 else "、".join(visible)) + "发生变化。"
+        subjects = tr("multiple output attachments", "多个输出附件") if len(visible) > 2 else separator.join(visible)
+        result = tr(f"The preview shows changes in {subjects}.", f"预览中，{subjects}发生变化。")
     elif sampled:
-        result = "在抽查点，" + "、".join(sampled) + "发生变化。"
+        subjects = separator.join(sampled)
+        result = tr(f"At the sampled points, {subjects} changed.", f"在抽查点，{subjects}发生变化。")
     elif unresolved:
-        result = "无法把附件差分归到这次调用。"
-    elif "预览未见变化" in other:
-        result = "对照绘制前后，预览未见变化。"
+        result = tr("The attachment differences cannot be attributed to this call.", "无法把附件差分归到这次调用。")
+    elif quiet in other:
+        result = tr("The previews show no change across the draw.", "对照绘制前后，预览未见变化。")
     elif changes:
-        result = "已比较的通道值没有变化。"
+        result = tr("The compared channel values did not change.", "已比较的通道值没有变化。")
     else:
-        result = "没有可确认的附件变化。"
+        result = tr("No attachment changes could be confirmed.", "没有可确认的附件变化。")
     return result, details
 
 
@@ -1060,7 +1124,8 @@ def _describe_change(draft, node, bound, images):
         if count:
             slot = f"RT{view['slot']} " if "slot" in view else ""
             preview = view["change"].get("basis") == "preview"
-            title = f"{slot}{channel} 预览变化" if preview else f"{slot}{channel} 改变 {count:,} 个像素"
+            title = slot + channel + (tr(" preview changed", " 预览变化") if preview else
+                                      tr(f" changed at {count:,} pixel{'s' if count != 1 else ''}", f" 改变 {count:,} 个像素"))
             draft["title"] = node["title"] = title
             draft["displayRid"] = node["focusRid"] = view["rid"]
             return
@@ -1085,16 +1150,16 @@ def fill_study_facts(recipe, report, *, series=None, added=()):
             last, outputs = _output_facts(node, anchor["bound"])
             if not note.strip():
                 if anchor.get("type") == "Draw" and (text := pipeline(anchor["bound"])):
-                    outputs.insert(0, "管线设置：" + text)
+                    outputs.insert(0, tr("Pipeline settings: ", "管线设置：") + text)
                 if inputs:
                     outputs.append(inputs)
-                note = "。".join(outputs) + "。" if outputs else last
+                note = tr(". ", "。").join(outputs) + tr(".", "。") if outputs else last
                 if series and node["eid"] in series:
                     note += " " + series[node["eid"]]
                 counts["note"] += 1
             if story:
                 if story[1].rstrip()[-1] not in "，。！？；：,.!?;:":
-                    last = "。" + last
+                    last = tr(". ", "。") + last
                 for i, key, text in ((0, "input", first), (2, "result", last)):
                     if not story[i].strip():
                         story[i] = text

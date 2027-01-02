@@ -1,6 +1,7 @@
 """Small, demand-driven upstream walks. Discovery is deliberately separate from proof."""
 from collections import Counter
 
+from language import tr
 from contributions import follow, known_outputs
 from fusion import (FusionError, SessionFailure, inspect_bindings, read_many, selected_actions, texture_stages,
                     timeline_cursor, timeline_mode, unwrap)
@@ -129,7 +130,7 @@ async def walk(query, roots, known, traces, *, hops=2, budget=12, copy_sources=(
             try:
                 mode = timeline_mode(unwrap(await query("list_backend_tools")))
                 if not mode:
-                    catalog_error = "GUI 未提供资源时间线"
+                    catalog_error = tr("The GUI did not supply a resource timeline", "GUI 未提供资源时间线")
             except SessionFailure:
                 raise
             except FusionError as exc:
@@ -140,7 +141,7 @@ async def walk(query, roots, known, traces, *, hops=2, budget=12, copy_sources=(
 
     def uses(rid, end):
         if rid not in timeline:
-            return [], catalog_error or "GUI 未提供资源时间线"
+            return [], catalog_error or tr("The GUI did not supply a resource timeline", "GUI 未提供资源时间线")
         _, items, error = timeline[rid]
         return [u for u in items if u["eid"] <= end], error
 
@@ -149,10 +150,14 @@ async def walk(query, roots, known, traces, *, hops=2, budget=12, copy_sources=(
             by_id[action["eid"]] = action
         for e in eids:
             if e not in by_id:
-                action_issues.setdefault(e, "未找到动作")
+                action_issues.setdefault(e, tr("Action not found", "未找到动作"))
 
-    def stop(row, rid, why):
+    def stop(row, rid, why, *, limit=None):
         item = dict(rid=rid, reason=why)
+        if limit:
+            item["limit"] = limit
+        elif "--max-queries" in why:
+            item["limit"] = "queries"
         row.setdefault("stops", []).append(item)
         stops.append(dict(eid=row["eid"], **item))
 
@@ -172,8 +177,8 @@ async def walk(query, roots, known, traces, *, hops=2, budget=12, copy_sources=(
             eid = row["eid"]
             for stage, packet in row["bound"]["stage_textures"].items():
                 if not packet["complete"] or packet.get("errors"):
-                    reason = str(packet.get("errors") or "未查全")[:250]
-                    stop(row, None, f"{stage.upper()} 纹理槽有缺口：{reason}")
+                    reason = str(packet.get("errors") or tr("Incomplete query", "未查全"))[:250]
+                    stop(row, None, tr(f"Incomplete {stage.upper()} texture slots: {reason}", f"{stage.upper()} 纹理槽有缺口：{reason}"))
             for branch in row["follow"]:
                 rid = branch["rid"]
                 node = anchors[eid] if eid in anchors else {}
@@ -182,9 +187,9 @@ async def walk(query, roots, known, traces, *, hops=2, budget=12, copy_sources=(
                 branch.update(uses=history, usage_complete=not error)
                 if error:
                     branch["usage_error"] = error
-                    stop(row, rid, "缺完整使用记录，可能漏掉计算写入或复制：" + error)
+                    stop(row, rid, tr("Incomplete usage history; compute writes or copies may be missing: ", "缺完整使用记录，可能漏掉计算写入或复制：") + error)
                 if branch.get("error"):
-                    stop(row, rid, "绘制使用记录有缺口：" + branch["error"])
+                    stop(row, rid, tr("Incomplete draw usage history: ", "绘制使用记录有缺口：") + branch["error"])
                 writes = prior_writes(history, eid)
                 # A version hint is neither an observed write nor evidence of a pixel change.
                 ids = sorted(set(branch["candidates"]) | hits.keys() | writes.keys())
@@ -197,11 +202,11 @@ async def walk(query, roots, known, traces, *, hops=2, budget=12, copy_sources=(
                     if not any(eid in group_fragments(point) for trace in traces.values()
                                if trace["rid"] == rid and trace["end"] >= eid for point in trace["points"].values()
                                if point["complete"] and not point.get("conflicts")):
-                        stop(row, rid, f"现有取样点缺少 E{eid} 的片元记录，无法判断该处的原值来自哪里")
+                        stop(row, rid, tr(f"No fragments for E{eid} at the sampled points. The previous value’s origin is unknown.", f"现有取样点缺少 E{eid} 的片元记录，无法判断该处的原值来自哪里"))
                         continue
                 if not ids:
                     if not error and not branch.get("error"):
-                        stop(row, rid, "未找到更早写入，核对帧前输入或未记录的写入")
+                        stop(row, rid, tr("No earlier write found. Check pre-frame inputs or unrecorded writes.", "未找到更早写入，核对帧前输入或未记录的写入"))
                     continue
                 picks = sorted(hits, key=lambda e: (-hits[e], -e)) or [ids[-1]]
                 boundary = max((e for e, u in writes.items() if u in COPY or u in BARRIERS), default=0)
@@ -220,34 +225,34 @@ async def walk(query, roots, known, traces, *, hops=2, budget=12, copy_sources=(
             rid = branch["rid"]
             if usage not in COPY and usage not in BARRIERS:
                 if origin not in seen and len(extra) + len(batch) >= budget:
-                    stop(row, rid, f"达到新增事件上限 {budget}，未查 E{origin}")
+                    stop(row, rid, tr(f"Additional event limit ({budget}) reached; E{origin} not inspected", f"达到新增事件上限 {budget}，未查 E{origin}"), limit="events")
                     continue
                 if origin not in by_id and origin not in action_issues:
                     await lookup([origin])
                 if origin in action_issues:
-                    stop(row, rid, f"E{origin} 动作查询失败：" + action_issues[origin])
+                    stop(row, rid, tr(f"E{origin} action lookup failed: ", f"E{origin} 动作查询失败：") + action_issues[origin])
                     continue
             action = by_id.get(origin)
             if usage in BARRIERS or (action and action["type"] in BARRIERS):
-                stop(row, rid, f"E{origin} 清除或重置边界；需核对实际覆盖范围")
+                stop(row, rid, tr(f"E{origin} clear or reset boundary; check the actual coverage", f"E{origin} 清除或重置边界；需核对实际覆盖范围"))
                 continue
             if usage in COPY or (action and action["type"] in ("Copy", "Resolve")):
                 pairs = []
                 for source in dict.fromkeys(copy_sources):
                     source_uses, error = uses(source, origin)
                     if error:
-                        stop(row, rid, f"E{origin} 缺少 {source} 的复制来源记录：" + error)
+                        stop(row, rid, tr(f"E{origin} has no copy source record for {source}: ", f"E{origin} 缺少 {source} 的复制来源记录：") + error)
                     elif any(u["eid"] == origin and u["usage"] == COPY.get(usage) for u in source_uses):
                         pairs.append(source)
                 if len(pairs) != 1:
-                    stop(row, rid, f"E{origin} 复制端点未对齐，需核对 CopySrc / ResolveSrc")
+                    stop(row, rid, tr(f"E{origin} copy endpoints do not match. Check CopySrc / ResolveSrc.", f"E{origin} 复制端点未对齐，需核对 CopySrc / ResolveSrc"))
                     continue
                 source = pairs[0]
-                stop(row, rid, f"E{origin} 复制来源候选 {source}；核对子资源和拷贝区域后从源继续")
+                stop(row, rid, tr(f"E{origin} possible copy source: {source}. Check the subresource and copied region before tracing the source.", f"E{origin} 复制来源候选 {source}；核对子资源和拷贝区域后从源继续"))
                 branch["copy"] = dict(eid=origin, source=source)
                 continue
             if not action or action["type"] not in ("Draw", "Dispatch"):
-                stop(row, rid, f"E{origin} 非绘制或计算，不能沿用其他事件的管线")
+                stop(row, rid, tr(f"E{origin} is not a draw or dispatch. Do not assume another event’s pipeline.", f"E{origin} 非绘制或计算，不能沿用其他事件的管线"))
                 continue
             edges.append(dict(source=origin, consumer=row["eid"], rid=rid, hop=level))
             if origin not in seen:
@@ -264,10 +269,10 @@ async def walk(query, roots, known, traces, *, hops=2, budget=12, copy_sources=(
         for eid, r in batch.items():
             extra.append(r)
             if not r.get("bound"):
-                stop(r, None, "绑定查询失败：" + r.get("error", "未知错误"))
+                stop(r, None, tr("Binding query failed: ", "绑定查询失败：") + r.get("error", tr("unknown error", "未知错误")))
             elif level == hops:
                 if r["bound"].get("textures") or r["bound"].get("depth") or r["bound"].get("rt") or r["bound"].get("uav"):
-                    stop(r, None, f"达到回溯层数 {hops}，未继续展开")
+                    stop(r, None, tr(f"Upstream hop limit ({hops}) reached", f"达到回溯层数 {hops}，未继续展开"), limit="hops")
             else:
                 current.append(r)
         if not current:

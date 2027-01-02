@@ -317,7 +317,7 @@ class ReplayCache:
     def check_budget(self, key, cost=1, *, reserve=0):
         if not self.fits_budget(cost + reserve):
             self.skipped[key] += cost
-            raise QueryLimit(f"达到回溯查询上限 {self.query_limit}，未查 {key}（--max-queries）")
+            raise QueryLimit(f"Upstream query limit ({self.query_limit}) reached; skipped {key} (--max-queries)")
 
     def _charge(self, name, args, *, reserve=0, comparison=False):
         key = args["tool_name"] if name == "call_backend_tool" else name

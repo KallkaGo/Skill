@@ -61,7 +61,7 @@ async function renderMesh(n,v,rev,canvas=$("meshCanvas")){
   g.restore();
   if(canvas!==$("meshCanvas"))return;
   const outBottom=t>h?Math.round(t-h):0, outTop=b<0?Math.round(-b):0;
-  $("meshCaption").textContent=outBottom>0?"画框下方 "+outBottom+" px":outTop>0?"画框上方 "+outTop+" px":"橙色为几何投影";
+  $("meshCaption").textContent=outBottom>0?tr("Below frame: ","画框下方 ")+outBottom+" px":outTop>0?tr("Above frame: ","画框上方 ")+outTop+" px":tr("Orange shows projected geometry","橙色为几何投影");
 }
 
 function textureThumb(v,source=images){
@@ -84,7 +84,7 @@ function viewGroups(views){
 }
 function bindingName(v){
   if(v.slot!=null){
-    const extra=v.label.match(/ · (保持|未输出|未写入)$/)?.[0]||"";
+    const extra=v.label.match(/ · (Preserved|No output|Not written|保持|未输出|未写入)$/)?.[0]||"";
     return "RT "+v.slot+extra;
   }
   if(v.role!=="input")return uavBinding(v)?.name||v.label;
@@ -117,15 +117,17 @@ function viewStrip(views){
   if(list.hidden)return;
   viewGroups(views).forEach((group,i)=>{
     if(!group.length)return;
-    const label=i?"输入":"输出",row=el("div","","ioRow"),title=el("span",label,"ioName");
+    const label=i?tr("Input","输入"):tr("Output","输出"),row=el("div","","ioRow"),title=el("span",label,"ioName");
     title.append(el("strong",String(group.length)));
     const strip=el("div","","viewStrip");strip.id=i?"inputViews":"views";
-    strip.setAttribute("role","group");strip.setAttribute("aria-label",label+"纹理");
+    strip.setAttribute("role","group");strip.setAttribute("aria-label",label+tr(" textures","纹理"));
     for(const v of group){
       const b=btn("",()=>{if(v!==view)selectView(v,true)});
       const alias=materialName(node,v.rid);
-      const name=el("span",alias||bindingName(v));
-      name.append(el("small",(alias?bindingName(v)+" · ":"")+short(v.rid)));
+      const binding=bindingName(v);
+      const name=el("span",alias||binding);
+      if(v.slot!=null&&binding.includes(" · "))b.classList.add("withStatus");
+      name.append(el("small",(alias?binding+" · ":"")+short(v.rid)));
       b.append(textureThumb(v),name);b.dataset.index=views.indexOf(v);
       const pic=images[v.key];
       b.title=[node.materials?.[v.rid],v.label,short(v.rid),pic.width+" × "+pic.height,pic.fmt].filter(Boolean).join(" · ");
@@ -144,21 +146,21 @@ function viewStrip(views){
     const arrows=el("div","","railMove");arrows.hidden=true;
     for(const dir of [-1,1]){
       const b=btn("",()=>strip.scrollBy({left:dir*strip.clientWidth*.85,behavior:"smooth"}));
-      b.setAttribute("aria-label",(dir<0?"上一组":"下一组")+label);
+      b.setAttribute("aria-label",(dir<0?tr("Previous group: ","上一组"):tr("Next group: ","下一组"))+label);
       b.append(icon(dir<0?"prev":"next"));arrows.append(b);
     }
     strip.onscroll=()=>railArrows(strip);stripObserver.observe(strip);
     row.append(title,strip,arrows);list.append(row);
   });
 }
-const depthHint=ch=>ch==="G"?"同色表示相同模板值":"灰度表示深度，不是线性距离";
-const colorHints={RGB:"合成颜色",R:"仅显示红色",G:"仅显示绿色",B:"仅显示蓝色",A:"透明度 · 黑为透明，白为不透明"};
+const depthHint=ch=>ch==="G"?tr("Matching colors indicate equal stencil values","同色表示相同模板值"):tr("Grayscale shows depth, not linear distance","灰度表示深度，不是线性距离");
+const colorHints={RGB:tr("Composite color","合成颜色"),R:tr("Red only","仅显示红色"),G:tr("Green only","仅显示绿色"),B:tr("Blue only","仅显示蓝色"),A:tr("Alpha · Black is transparent, white is opaque","透明度 · 黑为透明，白为不透明")};
 function selectView(v,keepTools=false) {
   if(view)drafts.set(view,{strokes,channel});
   revision++;drawing=null;view=v;if(!v)return;
   picture=images[v.key];
   $("viewName").textContent=[materialName(node,v.rid),v.label,short(v.rid)].filter(Boolean).join(" · ");
-  $("viewCount").textContent=v.role==="input"?"输入":node.views.length>1?"输出":"";
+  $("viewCount").textContent=v.role==="input"?tr("Input","输入"):node.views.length>1?tr("Output","输出"):"";
   $("viewSize").textContent=picture.width+" × "+picture.height;
   for(const b of $("previewList").querySelectorAll(".viewStrip button")){
     const item=node.views[b.dataset.index],draft=drafts.get(item);
@@ -182,7 +184,7 @@ function selectView(v,keepTools=false) {
   $("delta").hidden=$("highlightMode").hidden=!v.change;
   $("meshMode").hidden=!hasMesh;
   $("changeMode").hidden=!v.change&&!hasMesh;
-  $("gain").title="仅改变预览亮度，点击切换到原始显示";
+  $("gain").title=tr("Only the preview brightness changes. Click to toggle the original view.","仅改变预览亮度，点击切换到原始显示");
   pressed($("gain"),v.gain>1);
   const w=picture.previewWidth||picture.width,h=picture.previewHeight||picture.height;
   // Even a thumbnail can have a native-resolution mask. Never resize the mask to the thumbnail.
@@ -196,10 +198,10 @@ function selectView(v,keepTools=false) {
   }
   $("surface").style.setProperty("--ratio",picture.width/picture.height);
   $("pictureInfo").title=v.rid;
-  const scaled=picture.previewWidth?" · 预览\u00a0"+w+"\u00a0×\u00a0"+h:"";
-  const highBits=/^R32(G32)?_UINT$/.test(picture.fmt)?" · 显示高 8 位":"";
-  const reused=v.reusedFrom?" · 本次未写入（复用 E"+v.reusedFrom+"）":v.unwritten?" · 本次未写入":"";
-  $("pictureInfo").textContent=idLabel(node)+"  ·  "+short(v.rid)+"  ·  "+picture.fmt+scaled+highBits+(v.flipY?" · Y 翻转":"")+(picture.ms>1?" · MSAA "+picture.ms+"×":"")+reused;
+  const scaled=picture.previewWidth?tr(" · Preview\u00a0"," · 预览\u00a0")+w+"\u00a0×\u00a0"+h:"";
+  const highBits=/^R32(G32)?_UINT$/.test(picture.fmt)?tr(" · Top 8 bits"," · 显示高 8 位"):"";
+  const reused=v.reusedFrom?tr(" · Not written (reused from E"," · 本次未写入（复用 E")+v.reusedFrom+tr(")","）"):v.unwritten?tr(" · Not written"," · 本次未写入"):"";
+  $("pictureInfo").textContent=idLabel(node)+"  ·  "+short(v.rid)+"  ·  "+picture.fmt+scaled+highBits+(v.flipY?tr(" · Y flipped"," · Y 翻转"):"")+(picture.ms>1?" · MSAA "+picture.ms+"×":"")+reused;
   $("toggleMark").disabled=picture.ms>1;
   $("compare").hidden=!v.previous;
   $("channels").replaceChildren();
@@ -216,7 +218,7 @@ function selectView(v,keepTools=false) {
     b.title=gray?depthHint(ch):depth?b.textContent+" · "+ch:colorHints[ch];
     b.disabled=!gray&&ch!=="RGB"&&!components.includes(ch)||ch==="A"&&(!picture.alpha||v.previous&&!images[v.previous].alpha)
       ||!!v.change&&!v.change.planes[ch];
-    if(b.disabled)b.title="纹理或当前导出不提供此通道";
+    if(b.disabled)b.title=tr("This channel is unavailable in the texture or export","纹理或当前导出不提供此通道");
     if(b.disabled&&channel===ch)channel=choices[0];
     $("channels").append(b);
   }
@@ -233,7 +235,7 @@ async function paint(target,pic,ch,rev) {
   const stencil=effectFocus.stencil(pic,ch);
   const [img,matte]=await Promise.all([loadImage(stencil||(!highlight&&ch==="A"?pic.alpha:pic.rgb)),index<0?null:loadImage(data.masks[index])]);
   if(revision!==rev)return;
-  if(matte&&(matte.naturalWidth!==target.width||matte.naturalHeight!==target.height))throw Error("变化图尺寸不匹配");
+  if(matte&&(matte.naturalWidth!==target.width||matte.naturalHeight!==target.height))throw Error(tr("Change mask dimensions do not match","变化图尺寸不匹配"));
   const ctx=target.getContext("2d");
   ctx.clearRect(0,0,target.width,target.height);
   if(delta&&!matte)return;
@@ -283,7 +285,7 @@ function refresh() {
   legend.hidden=mesh||!effectFocus.stencil(picture,channel);
   if(!legend.hidden)effectFocus.legend(legend,view,highlight);
   $("gain").hidden=!(view.gain>1)||!legend.hidden;
-  $("gain").textContent="预览亮度 ×"+($("gain").classList.contains("on")?view.gain:1);
+  $("gain").textContent=tr("Gain ×","预览亮度 ×")+($("gain").classList.contains("on")?view.gain:1);
   const claim=viewEvidence(node,view);
   $("meaning").title=ioDetail(node,view.rid,claim);
   const fact=picture.depthGray?depthHint(channel):claim&&ioFact(claim);
@@ -298,33 +300,33 @@ function refresh() {
   if(delta||highlight){
     const text=effectFocus.changeText(view);
     $("noChange").firstChild.nodeValue=text.empty;
-    const count=view.change.planes[channel][1].toLocaleString();
-    $("meaning").textContent=["较 E"+(view.deltaFrom??view.before),effectFocus.label(node,view,channel)+" "+text.label+" "+count+" 像素",$("meaning").textContent].filter(Boolean).join(" · ");
+    const count=view.change.planes[channel][1];
+    $("meaning").textContent=[tr("Since E","较 E")+(view.deltaFrom??view.before),effectFocus.label(node,view,channel)+" "+text.label+" "+quantity(count,"pixel"," 像素"),$("meaning").textContent].filter(Boolean).join(" · ");
   }else if(mesh){
     const [l,t,r,b]=meshExtent(node.mesh,!!view.flipY).map(Math.round);
-    const triInfo=node.mesh.triangles.toLocaleString()+" 三角形";
-    $("meaning").textContent="VS 后投影 · "+triInfo+" · x "+l+"–"+r+", y "+t+"–"+b+" · 虚线框为 RT 边界";
+    const triInfo=quantity(node.mesh.triangles,"triangle"," 三角形");
+    $("meaning").textContent=tr("Post-VS projection · ","VS 后投影 · ")+triInfo+" · x "+l+"–"+r+", y "+t+"–"+b+tr(" · Dashed line: RT bounds"," · 虚线框为 RT 边界");
   }
-  $("toggleMark").querySelector("span").textContent=marking?"收起工具":"标记";
+  $("toggleMark").querySelector("span").textContent=marking?tr("Hide tools","收起工具"):tr("Annotate","标记");
   $("toggleMark").disabled=picture.ms>1||mesh;
   $("pens").hidden=!marking||mesh;
   pressed($("compare"),comparing);
   $("toggleMark").setAttribute("aria-pressed",String(marking));
-  $("compare").querySelector("span").textContent=comparing?"退出对比":"滑动对比";
+  $("compare").querySelector("span").textContent=comparing?tr("Exit comparison","退出对比"):tr("Compare","滑动对比");
   for(const id of ["before","slider","bar","leftLabel","rightLabel"])$(id).hidden=!comparing;
   $("ink").style.pointerEvents=marking?"auto":"none";$("ink").hidden=comparing||mesh;
   $("leftLabel").textContent="A · E"+view.before;$("rightLabel").textContent="B · E"+node.eid;
   adjust();redraw();
   if(mesh){
     const c=$("meshCanvas");c.getContext("2d").clearRect(0,0,c.width,c.height);
-    renderMesh(node,view,rev).catch(err=>{if(rev===revision)notify("无法显示几何投影："+err.message)});
+    renderMesh(node,view,rev).catch(err=>{if(rev===revision)notify(tr("Cannot show projected geometry: ","无法显示几何投影：")+err.message)});
     return;
   }
   function showImage(id,pic){
     paint($(id),pic,channel,rev).catch(error=>{
       if(rev!==revision)return;
       const c=$(id);c.getContext("2d").clearRect(0,0,c.width,c.height);
-      notify("E"+pic.eid+" · "+channel+" 显示失败："+error.message);
+      notify("E"+pic.eid+" · "+channel+tr(" unavailable: "," 显示失败：")+error.message);
     });
   }
   showImage("base",picture);
@@ -347,7 +349,7 @@ $("toggleMark").onclick=()=>{
 };
 $("compare").onclick=()=>{comparing=!comparing;marking=false;refresh()};
 const ink=$("ink");
-const kinds={ellipse:"画圈",arrow:"箭头",pen:"画笔",point:"取点"};
+const kinds={ellipse:tr("Ellipse","画圈"),arrow:tr("Arrow","箭头"),pen:tr("Pen","画笔"),point:tr("Point","取点")};
 function choosePen(key){
   pen=key;
   for(const b of $("penKinds").children)pressed(b,b.textContent===kinds[key]);
@@ -380,7 +382,7 @@ function redraw() {
   if(drawing)drawMark(ctx,drawing);
   $("undo").disabled=$("clear").disabled=!strokes.length;
   $("saveMark").hidden=$("savePic").hidden=!strokes.length||comparing||lookMode==="mesh";
-  $("copy").title=strokes.length?"复制纹理和 "+strokes.length+" 处标记的像素坐标":"复制捕获名、事件、纹理和通道";
+  $("copy").title=strokes.length?tr("Copy texture and pixel coordinates for ","复制纹理和 ")+quantity(strokes.length,"mark"," 处标记的像素坐标"):tr("Copy capture name, event, texture and channel","复制捕获名、事件、纹理和通道");
   $("fallback").hidden=true;
 }
 function pixel([u,v]){
@@ -396,7 +398,7 @@ function position(e){
 }
 ink.onpointerdown=e=>{
   if(!marking||e.button!==0||drawing)return;
-  if(strokes.length>=12)return notify("单张图最多标记 12 处");
+  if(strokes.length>=12)return notify(tr("Up to 12 marks per image","单张图最多标记 12 处"));
   ink.setPointerCapture(e.pointerId);const p=position(e);
   drawing={tool:pen,points:pen==="point"||pen==="pen"?[p]:[p,p]};redraw();
 };
@@ -425,23 +427,23 @@ function selectionJSON(){
 }
 function locationMark({tool,points}){
   const xy=p=>"("+pixel(p).join(", ")+")";
-  if(tool==="point")return "取点 "+xy(points[0]);
-  if(tool==="arrow")return "箭头 "+xy(points[0])+" → "+xy(points.at(-1));
+  if(tool==="point")return tr("Point ","取点 ")+xy(points[0]);
+  if(tool==="arrow")return tr("Arrow ","箭头 ")+xy(points[0])+" → "+xy(points.at(-1));
   const xs=points.map(p=>p[0]),ys=points.map(p=>p[1]);
   const a=[Math.min(...xs),Math.min(...ys)],b=[Math.max(...xs),Math.max(...ys)];
   const center=a.map((v,i)=>(v+b[i])/2);
-  return kinds[tool]+"范围 "+xy(a)+" – "+xy(b)+"，中心 "+xy(center);
+  return kinds[tool]+tr(" bounds ","范围 ")+xy(a)+" – "+xy(b)+tr(", center ","，中心 ")+xy(center);
 }
 $("copy").onclick=()=>{
   const mesh=lookMode==="mesh"&&!!node.mesh&&view.role!=="input"&&!comparing;
-  const lines=[[data.capture.name,idLabel(node),view.label,view.rid,mesh?"几何投影":effectFocus.label(node,view,channel),picture.width+"×"+picture.height].join(" · ")];
-  if(comparing)lines.push("对比 EID "+view.before+" → "+node.eid);
+  const lines=[[data.capture.name,idLabel(node),view.label,view.rid,mesh?tr("Geometry","几何投影"):effectFocus.label(node,view,channel),picture.width+"×"+picture.height].join(" · ")];
+  if(comparing)lines.push(tr("Compare EID ","对比 EID ")+view.before+" → "+node.eid);
   else if(mesh){
     const [l,t,r,b]=meshExtent(node.mesh,!!view.flipY).map(Math.round);
-    lines.push("VS 后投影 · "+node.mesh.triangles+" 三角形 · x "+l+"–"+r+", y "+t+"–"+b);
+    lines.push(tr("Post-VS projection · ","VS 后投影 · ")+quantity(node.mesh.triangles,"triangle"," 三角形")+" · x "+l+"–"+r+", y "+t+"–"+b);
   }
-  else if((lookMode==="delta"||lookMode==="highlight")&&view.change)lines.push(effectFocus.changeText(view).label+" EID "+(view.deltaFrom??view.before)+" → "+node.eid+" · "+view.change.planes[channel][1]+" 像素");
-  if(strokes.length&&!comparing&&!mesh)lines.push("原纹理像素，左上角为 (0, 0)：",...strokes.map(locationMark));
+  else if((lookMode==="delta"||lookMode==="highlight")&&view.change)lines.push(effectFocus.changeText(view).label+" EID "+(view.deltaFrom??view.before)+" → "+node.eid+" · "+quantity(view.change.planes[channel][1],"pixel"," 像素"));
+  if(strokes.length&&!comparing&&!mesh)lines.push(tr("Original texture pixels, origin (0, 0) at top left:","原纹理像素，左上角为 (0, 0)："),...strokes.map(locationMark));
   copyLocation(lines.join("\n"),$("fallback"));
 };
 $("saveMark").onclick=()=>save(new Blob([selectionJSON()],{type:"application/json"}),fileStem+"-E"+node.eid+"-mark.json");

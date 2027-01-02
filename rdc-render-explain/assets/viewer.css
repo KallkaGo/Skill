@@ -141,6 +141,8 @@ main{flex:1;display:flex;flex-direction:column;overflow:hidden;background:var(--
 .mark main,.nav-closed main,.graph main{margin-left:8px}
 .topbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 16px;min-height:51px;border-bottom:1px solid var(--faint)}
 .topbar .flex{flex-wrap:nowrap;min-width:0;gap:5px}
+:root:lang(en) .topbar{flex:none}
+:root:lang(en) #modes{flex-wrap:wrap}
 #mode,#fileAlt{display:flex;align-items:center;gap:9px;font-size:14px;font-weight:550;color:var(--ink)}
 #mode svg{color:var(--quiet)}
 #fileAlt{display:none;color:var(--quiet);font-weight:450;font-size:13px;min-width:0}
@@ -251,6 +253,7 @@ h3{font-size:15px}
 #previewList{display:grid;gap:6px;margin:0 0 12px}
 .ioRow{display:flex;align-items:center;gap:8px;min-width:0}
 .ioName{width:36px;text-align:center;color:var(--quiet);font-size:12px;flex:none}
+:root:lang(en) .ioName{width:44px}
 .ioName strong{display:block;font:13px var(--mono);color:var(--ink)}
 .viewStrip{display:flex;gap:6px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent;scroll-snap-type:x proximity;min-width:0;flex:1;padding:1px}
 .viewStrip button{position:relative;flex:0 0 clamp(118px,calc((100cqi - 78px) / 6),168px);scroll-snap-align:start;justify-content:flex-start;text-align:left;gap:7px;padding:5px;background:var(--soft);border:1px solid transparent;border-radius:9px}
@@ -259,6 +262,8 @@ h3{font-size:15px}
 .viewStrip button:hover{border-color:var(--rail);background:var(--selected)}
 .viewStrip button.on{background:var(--wash);border-color:var(--accent);box-shadow:inset 0 0 0 .5px var(--accent);color:var(--copper)}
 .viewStrip img{width:43%;aspect-ratio:16/10;object-fit:contain;background:#101012;flex:none;border-radius:5px}
+.viewStrip button.withStatus{flex-basis:180px}
+.viewStrip .withStatus img{width:54px}
 .viewStrip span{min-width:0;font-size:12.5px;overflow:hidden;text-overflow:ellipsis}
 .viewStrip small{display:block;font:11.5px/1.5 var(--mono);color:var(--quiet)}
 .viewStrip .draft::after{content:"";position:absolute;right:4px;top:4px;width:6px;height:6px;background:var(--accent);border-radius:50%}
@@ -279,6 +284,7 @@ h3{font-size:15px}
 }
 .actions{gap:7px}
 .segments{display:inline-flex;align-items:center;flex-wrap:nowrap;gap:1px;padding:3px;border-radius:9px;background:var(--selected)}
+:root:lang(en) .segments{flex-wrap:wrap}
 .segments button{color:var(--quiet);border-radius:6px;min-height:26px;padding:3px 9px;font-size:13px}
 .segments button.on,.segments button.on:hover:not(:disabled){background:var(--raised);color:var(--ink);box-shadow:var(--lift)}
 #highlightMode::before{content:"";width:8px;height:8px;border-radius:50%;background:#fa753b}
@@ -612,6 +618,7 @@ pre{background:var(--code);overflow:auto;max-height:380px;margin:0;font:13px/1.8
 .flowAsset small{display:flex;align-items:center;flex-wrap:wrap;gap:0 7px;font:13px/1.5 var(--mono);color:var(--quiet)}
 .flowAsset small em{font:12px/1.5 var(--sans);white-space:nowrap}
 .ioBadge{margin-left:auto;flex:none;font:550 12px/1.6 var(--sans);padding:2px 7px;border-radius:6px;background:var(--tint);color:var(--verified)}
+:root:lang(en) .ioBadge{max-width:36%;white-space:normal;overflow-wrap:anywhere}
 .ioBadge.bound,.ioBadge.muted{background:var(--soft);color:var(--quiet)}
 .flowAsset svg{margin-left:auto;color:var(--quiet)}
 .flowLink{width:100%;justify-content:flex-start;color:var(--blue);padding:7px 11px;border-top:1px solid var(--faint);border-radius:0 0 12px 12px;gap:6px}
@@ -629,6 +636,9 @@ pre{background:var(--code);overflow:auto;max-height:380px;margin:0;font:13px/1.8
 .flowCore .flowOpen{margin:12px 0 -5px;border-top:1px solid var(--faint);padding:10px 0 2px;color:var(--blue);width:100%;border-radius:0;font-size:14px;justify-content:space-between}
 .flowControls{position:absolute;display:flex;align-items:center;gap:2px;background:var(--raised);padding:4px;box-shadow:var(--lift);border:1px solid var(--faint);border-radius:12px}
 #flowTrail{top:16px;left:18px;max-width:calc(100% - 510px)}
+@media(min-width:1111px){
+  :root:lang(en) #flowTrail{max-width:calc(100% - 720px)}
+}
 #flowTrail span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:0 7px;font-size:13px}
 #flowNav{bottom:16px;left:50%;transform:translateX(-50%)}
 #flowNav button{min-width:34px;height:30px}

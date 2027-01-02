@@ -11,6 +11,7 @@ from contextlib import ExitStack, asynccontextmanager, contextmanager
 from pathlib import Path, PureWindowsPath
 from queue import SimpleQueue
 
+from language import tr
 from fusion import FusionError, binding_summary, connect, read_many, unwrap
 
 
@@ -269,8 +270,10 @@ async def collect_shaders(args, path, folder, tasks, *, bound=None):
                 options.append("--stream")
             cmd = reading_command(helper, "prepare", folder.parent, work, args, *options)
             send = tasks.enter_context(prepare_readings(cmd, work, result, mode or "key", required))
+            # Older helpers ignore extra receipt fields but reject unknown CLI options.
+            header = dict(result, readingPlan={"lang": getattr(args, "lang", "en")})
             if stream:
-                send(json.dumps(result))
+                send(json.dumps(header))
 
         # Publish completed key programs first, including byte-identical siblings.
         # Do not reorder GUI seeks, change representative IDs or wait for unfinished keys.
@@ -304,7 +307,7 @@ async def collect_shaders(args, path, folder, tasks, *, bound=None):
                     send(json.dumps(dict(eid=entry["eid"], stage=stage, profile=entry["profile"], lines=entry["lines"])))
         if send:
             if not stream:
-                send(json.dumps(result))
+                send(json.dumps(header))
             send(None)
     return result
 
@@ -442,7 +445,7 @@ def shader_digest(programs):
         digest.append(f"## {events} {stage} {sid} {program['profile']} L1–{program['lines']}")
         source = program.get("_source")
         if not source:
-            digest.append("缺少本地 HLSL")
+            digest.append(tr("Local HLSL unavailable", "缺少本地 HLSL"))
             continue
         selected = set()
         for pattern, limit in (
@@ -563,13 +566,13 @@ def reading(eid, code, programs):
         if code.get("mode", "reading") != "reading" or any(k in code for k in ("first", "last", "file_index")):
             raise ValueError(f"E{eid}: do not mix source excerpts and reading steps")
         steps, ranges = explanation(eid, code, lines, source)
-        check = "已核对原稿引文"
+        check = tr("Source excerpts verified", "已核对原稿引文")
     else:
         steps, ranges = [], code.get("ranges")
         if (not isinstance(ranges, list) or not ranges
                 or any(not interval(r, program["lines"]) for r in ranges)):
             raise ValueError(f"E{eid}: cite valid reconstructed HLSL line ranges")
-        check = "未复核：缺少原稿" if source is None else "仅核对原稿行范围"
+        check = tr("Unverified: source unavailable", "未复核：缺少原稿") if source is None else tr("Only source line ranges verified", "仅核对原稿行范围")
     return dict(kind="reading", stage=code["stage"], sid=program["sid"], profile=program["profile"],
                 focus=focus, ranges=ranges, why=code["why"], check=check, steps=steps,
                 inference=code.get("inference", ""), fixed=code.get("fixed", ""),

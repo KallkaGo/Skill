@@ -27,7 +27,7 @@ def _number(value):
     return value
 
 
-def _block(layout, index, named, capacity):
+def _block(layout, index, named, capacity, lang):
     binding, = [b for b in layout["BufferBindingParameters"] if _number(b["Index"]) == index]
     block, = [b for b in layout["ConstantBufferParameters"] if b["Name"] == binding["Name"]]
     _check(named["name"] == "type_" + block["Name"].removeprefix("$")
@@ -65,7 +65,9 @@ def _block(layout, index, named, capacity):
         if matrix and not major:
             # Unstructured globals prove storage, not whether M[i] denotes register i.
             _check(rows == cols == 4 and not count)
-            lines.append(f"    // {name}: float4x4 行列方向未定，暂按连续寄存器索引。")
+            note = ("行列方向未定，暂按连续寄存器索引。" if lang == "zh" else
+                    "matrix orientation unknown; index consecutive registers for now.")
+            lines.append(f"    // {name}: float4x4 {note}")
             typ, count = "float4", 4
         elif matrix:
             typ = major + " " + typ
@@ -78,14 +80,15 @@ def _block(layout, index, named, capacity):
     return "\n{\n" + "\n".join(lines) + "\n};", names
 
 
-def scaffold(raw: str, named: str | None, layout: dict | None) -> str:
+def scaffold(raw: str, named: str | None, layout: dict | None, *, lang="en") -> str:
     """Return declarations only. A mismatch keeps the original binding visible."""
     original = list(DECL.finditer(uncomment(raw)))
     if not original:
         return ""
     output = []
     if len(original) != sum(bindings(raw).values()):
-        output.append("// 存在未解析的绑定，请从原稿补齐。")
+        output.append("// 存在未解析的绑定，请从原稿补齐。" if lang == "zh" else
+                      "// Some bindings could not be parsed. Complete them from the original source.")
     if not named or not layout or bindings(raw) != bindings(named):
         return "\n".join(output + [m[0] for m in original]) + "\n"
     pairs = {(m["reg"], m["space"] or "0"): m for m in DECL.finditer(uncomment(named))}
@@ -102,7 +105,7 @@ def scaffold(raw: str, named: str | None, layout: dict | None) -> str:
             if src["body"]:
                 storage = re.fullmatch(r"\s*\{\s*float4 \w+(?:\[(\d+)u?\])? : packoffset\(c0\);\s*\}", src["body"])
                 _check(src["type"] == "cbuffer" and key[0][0] == "b" and storage)
-                body, fields = _block(layout, int(key[0][1:]), dst, 16 * int(storage[1] or 1))
+                body, fields = _block(layout, int(key[0][1:]), dst, 16 * int(storage[1] or 1), lang)
             elif key[0][0] == "t":
                 resources = layout.get("TextureParameters", []) + layout.get("BufferParameters", [])
                 _check([v["Name"] for v in resources if _number(v["Index"]) == int(key[0][1:])] == [name])
@@ -111,7 +114,9 @@ def scaffold(raw: str, named: str | None, layout: dict | None) -> str:
             used.update(names)
             output.append(f"{src['type']} {name}{src['array']}{src['slot']}{body}")
         except (KeyError, IndexError, ValueError, TypeError, AttributeError):
-            output.extend(["// 布局冲突或格式不支持，保留原声明。", src[0]])
+            note = ("// 布局冲突或格式不支持，保留原声明。" if lang == "zh" else
+                    "// Layout mismatch or unsupported format. Original declaration retained.")
+            output.extend([note, src[0]])
     return "\n".join(output) + "\n"
 
 

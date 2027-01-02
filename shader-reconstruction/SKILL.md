@@ -1,40 +1,43 @@
 ---
 name: shader-reconstruction
-description: 用本地 Ruri 将 DXBC/DXIL 反编译为 HLSL，结合 Unity metadata 恢复参数名，由当前 Codex 把匿名标量整理成可查原行的效果函数或完整 Shader。适用于 .rdc 的指定阶段、EID 或独立字节码，不默认替换回放。
+description: Reconstruct readable HLSL from DXBC or DXIL using local Ruri and optional Unity metadata. Trace key calculations or a complete shader to original lines. Use for standalone bytecode or specific events and shader stages in a RenderDoc .rdc capture. Read-only by default.
 ---
 
-# Shader 重建
+# Reconstruct a shader
 
-用户想读懂效果时，默认交付**关键计算的可读 HLSL**；明确要整支源码时覆盖完整入口、分支和输出。只要原稿就停在 Ruri。本地分别保存反编译原稿、带符号的命名版和 AI 重构版；RDC 报告只展示重构版。
+For “How does this effect work?”, deliver **readable HLSL for the key calculations**. For a request for full source, cover the entire entry point, branches, and outputs. If the user wants only the decompiler output, stop after Ruri. Keep the raw decompilation, symbol-named version, and reviewed reconstruction separate locally. Show only the reconstruction in RDC reports.
 
-**由当前 Codex 直接写重构版。** 脚本只准备材料、核对和复用，不能把准备完成、改名或生成任务清单当成交付。不启动另一个模型，不向外部服务发送代码或抓帧。
+**Write the reconstruction yourself in the current Codex session.** The scripts prepare, check, and reuse material. A worklist or a renamed shader alone does not fulfill a reconstruction request. Do not start another model or send code or captures to external services.
 
-用户要求“禁用缓存”或“从零开始”时，不读往轮工作单和重构库。接手 RDC 本轮工作单时，`readable.py` 的 `--cache-dir` 沿用 RDC 本轮的 `--shader-cache-dir`，未单独指定就沿用本轮 `--cache-dir`。独立重构时新建空目录作为本轮库。显式 `--no-cache` 才跳过持久库读写。
+Use the user's language for explanations, new section titles, and new explanatory HLSL comments unless they request another language. Keep identifiers, original source, verified cached code, and quotations intact. For Chinese worksheets, use `readable.py prepare --lang zh`; `slice` inherits the job language. The default for new standalone work is English.
 
-## 取得正确的输入
+For “disable caching” or “start from scratch,” do not read earlier worksheets or reconstruction libraries. For an RDC handoff, use this run's `--shader-cache-dir`, or its `--cache-dir` if no separate shader directory was specified, as `readable.py`'s `--cache-dir`. For a fresh standalone reconstruction, use an empty directory as the library. Only explicit `--no-cache` skips persistent reads and writes.
 
-- 有匹配当前 Shader 的真实源码时先用它，明确来源；不必从字节码重新生成。若要反编译，输入是实际二进制，不是 RenderDoc 导出的文本反汇编，即使扩展名是 `.dxbc` 或 `.dxil`。
-- 从 RDC 取代码时使用同一捕获、明确 EID 与 Shader stage。可用 `rdc-render-explain` 锁定 draw、捕获会话和实际绑定。Fusion GUI 中先查 `list_backend_tools`，如果有 `export_shader_raw_bytes`，用它把该 EID/stage 的原始字节写到新工作路径；保留导出回执、入口、Shader 身份和真实资源槽。不能导出时只用现有可核对的证据，不把伪代码说成反编译结果。
-- 用户给独立二进制时按容器识别格式；没有同帧回放时，不宣称已验证运行分支、EID 或资源 ID。符号文件必须能对应同一 Shader；相似材质或文件名不足以证明匹配。
+## Identify the input
 
-## 运行 Ruri
+- Prefer genuine source that matches the shader, and say where it came from. Decompilation needs actual binary data, not text disassembly exported from RenderDoc, even if the file ends in `.dxbc` or `.dxil`.
+- For a capture, confirm the same capture, event ID (EID), and shader stage. Use `rdc-render-explain` when needed to identify the draw, session, and bindings. In Fusion GUI, check `list_backend_tools` first. If available, use `export_shader_raw_bytes` to export that EID and stage to a fresh path. Keep the export receipt, entry point, shader identity, and actual resource slots. If export is unavailable, use only verifiable evidence at hand. Distinguish pseudocode from decompiled source.
+- For standalone bytecode, identify the format from the container. Without replay of that frame, do not claim to have verified runtime branches, EIDs, or resource IDs. Match symbols to the same shader; similar materials or filenames are insufficient.
 
-只在需要反编译时检查路径。本次指定的 `--ruri` 优先，否则读取 `RURI_SHADER_DECOMPILER`。Windows 当前进程未继承时，先查已保存的用户变量。已有可用路径就直接用。
+## Run Ruri locally
 
-缺少有效路径时，一次问清：“请提供 `Ruri.ShaderDecompiler.exe` 的完整路径。只用这一次，还是验证后保存到你的用户环境变量，供以后自动使用？”按[本地运行说明](references/ruri-runtime.md)验证新路径或使用 DLL。只有用户明确同意才保存；只给路径时用 `--ruri` 继续，不改配置。
+Check the decompiler path only when needed. Prefer this run's `--ruri`, then `RURI_SHADER_DECOMPILER`. On Windows, check the saved user variable if the current process did not inherit it. Use a working path directly.
 
-调用 `scripts/reconstruct.py`。它从 DXBC 容器的程序块区分 SM5 字节码和 DXIL，核对可选的阶段，调用本地 Ruri，保存未经语义改写的 `shader.raw.hlsl` 和产生它的 `reconstruction.json`。运行独立二进制不需要安装 Bread、改系统配置或连接 MCP。
+If no valid path is available, ask for both details together: “What is the full path to `Ruri.ShaderDecompiler.exe`? Should I use it once, or verify it and save it in your user environment for future runs?” Follow the [local runtime guide](references/ruri-runtime.md) to validate a new path or use a DLL. Save a path only with explicit consent. If the user supplies only a path, pass `--ruri` without changing settings.
 
-## 怎么重构
+Run `scripts/reconstruct.py`. It distinguishes SM5 bytecode from DXIL by the program chunk inside the DXBC container, checks the optional stage, and saves the unmodified decompilation as `shader.raw.hlsl` with its `reconstruction.json` receipt. Standalone input needs no Bread installation, system changes, or MCP connection.
 
-按[重构工作单](references/readable.md)接手本轮目录。**一支就绪就开工**：先看 `status` 和已命中稿是否覆盖本轮问题。单人写几支独立程序时，各写一份 `parts.json`，用 `check --jobs` 一次核对。需要变体参考或多人协作时，用 `next` 独占领取、`check --job` 逐支入库。用 `reuse.json` 找共同函数、`changes.json` 查差异；确认后只写变化的计算和本轮检查依据，脚本生成引文。相似度不能证明等价。旧工作单仍可直接写 `shader.readable.hlsl` 和 `review.json`。最后用 `finish` 或 RDC 报告复核全单。
+## Reconstruct the calculation
 
-1. **从输出倒推输入。** 先看必选任务的 `focus.txt`，按[原行切片](references/readable.md#按原行切片)回查缺失定义。切片只定位，不按摘要排除代码；不要另写会剥掉 `precise`、类型、常量尾数或位转换的简写稿。追到实际的坐标空间、采样、寄存器、常量偏移和控制条件。命名版用于认出已知参数，原稿用于核对运算。没有证据的用途保留中性名字，区分原始符号、元数据名字和重构命名。
-2. **按意图重写，不逐个改名。** 从切片的并行分量和同式候选入手，逐行核对输入、条件和精度后再合成向量。重复计算提成函数，差异做参数。用中文注释解释原因和边界。保留 `precise`、乘加顺序、位转换、通道、阈值和两侧分支。例如 XY 都乘 W、仅 X 校正宽高比时，先写 `precise float2 delta = directionXY * clipW;`，再写 `delta.x *= aspectYOverX;`，不能把比例乘到 Y 上。
-3. **用原稿反查函数。** 每段给出原稿行和能定位计算的原文；有命名版时附对应行。逐项核对输入、公式、分支、输出；重点检查向量化前后的不对称分量、端点、反向条件和 MRT。可复算时用边界和区间内样本对照原式。差异未解决的计算保留原式，不能把猜测写进缓存。
-4. **把本次绘制留在报告里。** 程序内只写参数和算法。EID、SID、RID、材质取值、像素、固定功能和实际执行结论由当前捕获提供，不随重构版复用。报告链路保留 EID / 阶段 → 原稿行 → 字节码指令或精确绑定。
+Follow the [worksheet guide](references/readable.md) for the current work directory. **Start when the first program is ready.** Check `status` and whether cache hits cover the question. For independent programs you are authoring alone, write a `parts.json` per job and run `check --jobs` once. For variant references or shared work, claim each job with `next` and save it with `check --job`. Compare shared functions in `reuse.json` with differences in `changes.json`. After verification, write the changed calculations and current checks; the scripts generate citations. Similarity does not establish equivalence. Older worksheets still accept `shader.readable.hlsl` and `review.json` directly. Verify the complete worklist with `finish` or the RDC report.
 
-## 验收口径
+1. **Work backward from outputs.** Start with `focus.txt` for required jobs. [Trace original lines](references/readable.md#trace-original-lines) for missing definitions. Slices help locate code, not rule it out. Preserve types, `precise`, literal precision, and bit casts. Find the actual coordinate spaces, samples, registers, constant offsets, and control conditions. Use the named version to recognize parameters and the raw version to check operations. Keep unknowns neutral and distinguish original symbols, metadata names, and reconstructed names.
+2. **Rewrite by purpose.** Check the inputs, conditions, and precision of parallel components and repeated expressions before combining them into vectors. Extract repeated calculations into functions and pass differences as parameters. Comment on the reasons and limits. Preserve `precise`, multiplication and addition order, bit casts, channels, thresholds, and both branches. If XY both multiply by W but only X gets an aspect correction, write `precise float2 delta = directionXY * clipW;` followed by `delta.x *= aspectYOverX;`. Do not scale Y by that ratio.
+3. **Check each function against the original.** Cite raw line ranges and exact expressions, plus the matching named lines if available. Check inputs, formulas, branches, and outputs, especially asymmetric lanes, endpoints, reversed conditions, and multiple render targets. Where possible, compare boundary and interior samples against the original. Retain the original expression when a discrepancy remains. Never cache a guess.
+4. **Keep draw-specific facts in the report.** Only parameters and algorithms belong in reusable code. Take EIDs, SIDs, RIDs, material values, pixels, fixed-function state, and actual execution claims from the current capture. Preserve the chain from EID and stage to raw lines to bytecode instructions or exact bindings.
 
-- **HLSL 已生成**只说明反编译器成功输出可读文本。单个摘录通过编译、整支在原目标编译成功、绑定接口相容、回放结果等价，是不同检查。不要为了让编译通过改掉寄存器或算式再称它为原样输出。
-- 只有用户要求验证可替换时，才另跑对应目标的整支编译、绑定检查和已授权的同输出回放对照；编译失败要保留原稿和具体诊断。以只读分析为默认，不应用 Shader 替换。
+## State what was verified
+
+Successful decompilation means Ruri produced readable HLSL. Compiling a snippet, compiling the full shader for its original target, matching the binding interface, and reproducing replay outputs are separate checks. Do not change registers or expressions to make code compile and present it as unmodified output.
+
+Remain read-only by default. Only when the user asks about replacement compatibility, separately check full compilation for the matching target, bindings, and an authorized replay comparison of the same outputs. Do not apply a shader replacement without authorization. Keep the original and specific diagnostics if compilation fails.

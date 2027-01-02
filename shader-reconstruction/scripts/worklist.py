@@ -63,16 +63,17 @@ def preparing(args):
 
 
 def publish(folder, job, item, layout, named, text, review):
+    lang = job.setdefault("lang", "en")
     raw = item["raw"]
     cost = len(raw.splitlines()) + 4 * raw.count(".Sample") + 2 * raw.count("if (")
     if not text:
-        fields = scaffold(raw, named, layout)
+        fields = scaffold(raw, named, layout, lang=lang)
         if fields:
             write(folder / "bindings.hlsl", fields)
         hints = repetitions(raw)
         write(folder / "assist.json", dict(cost=cost, repetitions=hints))
         if job["required"]:
-            write(folder / "focus.txt", slice_text(raw, hints=hints))
+            write(folder / "focus.txt", slice_text(raw, hints=hints, lang=lang))
     # Nothing is visible to a worker until all of this program's files are closed.
     with connect(folder.parent) as db:
         db.execute("""INSERT INTO tasks (id,job,required,cost,blob,raw,named,layout,text,review)
@@ -143,11 +144,13 @@ def focus(args):
         row = db.execute("SELECT * FROM tasks WHERE id=?", (args.job,)).fetchone()
         if not row or not re.fullmatch(r"shader|E[0-9]+-[a-z]+", args.job):
             raise ValueError("Select a published job ID from status")
-        verify_inputs(row, args.work / args.job, json.loads(row["job"]))
+        job = json.loads(row["job"])
+        verify_inputs(row, args.work / args.job, job)
     kind = "named" if args.named else "raw"
     if not row[kind]:
         raise ValueError(f"No {kind} source for {args.job}")
-    return slice_text(row[kind], lines=args.lines, depth=args.depth, kind=kind)
+    lang = getattr(args, "lang", None) or job.get("lang", "zh")
+    return slice_text(row[kind], lines=args.lines, depth=args.depth, kind=kind, lang=lang)
 
 
 def confirm(work, plan):
@@ -218,7 +221,9 @@ def assemble_files(row, folder, scope, *, publish):
     parts = read_json(local_file(folder, "parts.json", (".json",)))
     bindings = ""
     if any(isinstance(s, dict) and s.get("bindings") for s in parts.get("sections", [])):
-        bindings = scaffold(raw, named, json.loads(row["layout"]))
+        # Older worklists have no language field and used Chinese comments.
+        lang = json.loads(row["job"]).get("lang", "zh")
+        bindings = scaffold(raw, named, json.loads(row["layout"]), lang=lang)
         if source(local_file(folder, "bindings.hlsl", (".hlsl",))) != bindings.rstrip("\n"):
             raise ValueError("bindings.hlsl changed; use an explicit code section to edit declarations")
     text, review = assemble(parts, raw, named, frozen_offers(row, folder), bindings)

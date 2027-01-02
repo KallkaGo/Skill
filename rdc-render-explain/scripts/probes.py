@@ -1,4 +1,5 @@
 """Collect only the current sampling round; a history cursor belongs to one pixel and epoch."""
+from language import tr
 from fusion import (FusionError, SessionFailure, StaleEvidence, UNSUPPORTED, _history, check_batch,
                     full_evidence, replay_epoch, supports, unwrap)
 from pixels import check_sample, observation_conflicts
@@ -200,7 +201,7 @@ class ProbeReader:
             if self.cache and self.cache.query_limit is not None:
                 remaining = self.cache.query_limit - (self.cache.fresh.total() - self.cache.query_start)
                 for xy in pending[remaining:]:
-                    results[xy]["probe_error"] = "达到回溯查询上限（--max-queries）"
+                    results[xy]["probe_error"] = tr("Upstream query limit reached (--max-queries)", "达到回溯查询上限（--max-queries）")
                     self.cache.skipped["probe_pixels"] += 1
                 pending = pending[:remaining]
                 if not pending:
@@ -268,7 +269,7 @@ class ProbeReader:
                     continue
                 if next_offset:
                     if not self.epoch:
-                        sample["probe_error"] = "缺少 replay_epoch，未拼接多页历史"
+                        sample["probe_error"] = tr("Missing replay_epoch; history pages were not merged", "缺少 replay_epoch，未拼接多页历史")
                         continue
                     pending.append(xy)
                 if (self.cache and self.epoch and not sample.get("conflicts")
@@ -296,7 +297,7 @@ async def trace_rounds(query, target, info, selection, points, image, *, group_s
             continue
         if reader.packets > 1 and not reader.epoch:
             for sample in samples:
-                sample.setdefault("probe_error", "缺少 replay_epoch，不能合并多轮取证")
+                sample.setdefault("probe_error", tr("Missing replay_epoch; cannot combine sampling rounds", "缺少 replay_epoch，不能合并多轮取证"))
                 sample.update(complete=False, path=None)
             sampling["paths"] = []
         sampling.update(method=reader.mode, snapshot=not reader.online, restarted=refresh)

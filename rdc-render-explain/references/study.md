@@ -1,104 +1,103 @@
-# 多事件批量取证
+# Collect evidence for multiple events
 
-多笔 Draw / Dispatch 要共用绑定、差分、取点和算法资料时，用 `study` 一次准备。它会预热报告图片，按实际状态抽查像素；配置了 Ruri 时还会准备 Shader。**事件多不等于需要整包取证。** 只看绑定用 [inspect](frame.md)，只查指定位置用 [trace](region.md)，已知要比较的附件可直接做[变化图](report.md#只看哪些像素变了)。
+Use `study` when multiple draws or dispatches need shared bindings, diffs, pixel samples, and shader material. It prepares report images in the cache, samples pixels based on actual state, and prepares shaders when Ruri is configured. **Many events do not automatically require the full package.** Use [inspect](frame.md) for bindings, [trace](region.md) for specified positions, or a [direct diff](report.md#see-which-pixels-changed) for known attachments.
 
-## 选择范围
+## Choose the scope
 
-已有 EID 可直接运行。示例数字换成本次实际事件。用 [本轮独立目录](replay.md#本轮独立目录) 时，后续命令共用同一 `--cache-dir`。
+Run directly with known EIDs. Substitute actual event numbers. For a [fresh run](replay.md#isolate-a-fresh-run), keep the same `--cache-dir` for subsequent commands.
 
 ```powershell
-python -B -X utf8 "<工具>" study "<场景.rdc>" --eids 41-48 53 79 --probe-eids 48 79 --progress -o "<输出>/study.json"
+python -B -X utf8 "<tool>" study "<capture>" --eids 41-48 53 79 --probe-eids 48 79 --progress -o "<out>/study.json"
 ```
 
-`--eids` 可混合单个 EID 和闭区间。区间选择每个 Draw / Dispatch，一次调用仍是一个节点。已有动作索引就追加 `--index "<输出>/overview.json"`。关键 EID 不明时，可用 `scan "<场景.rdc>" --locate -o "<输出>/locate.json"` 定位，索引也可复用。
+`--eids` accepts individual EIDs and inclusive ranges together. Ranges select every draw and dispatch, with one node per call. Add `--index "<out>/overview.json"` for an existing action index. To find key events, use `scan "<capture>" --locate -o "<out>/locate.json"`. Its index is reusable.
 
-- `locate.txt` 按调用类型和标记分段，长段抽样，最多请求 192 笔绑定。只列部分输入，未列出的槽位看 JSON。小绘制、未标记的调用、非零颜色槽和计算写入都可能是关键。目标没出现时查[使用记录](contributions.md)、[实际像素](region.md)或未抽中的事件。
-- 按 `RT槽号=资源号` 看实际绑定，槽位可能不连续。叠加提示看各颜色槽的有效混合配置；回写提示也考虑经 UAV 中转的路径。两者只反映抽样中的绑定组合，不能证明读取或可见贡献。相似的提交、程序和绑定只用来挑对照，不合并节点、不裁剪用户点名的范围。
+- `locate.txt` groups by call type and marker, sampling long runs and requesting at most 192 sets of bindings. It lists only some inputs; see JSON for omitted slots. Small draws, unmarked calls, nonzero color slots, and compute writes can all matter. For missing targets, check [usage records](contributions.md), [actual pixels](region.md), or unsampled events.
+- Read actual bindings as `RT<slot>=<resource-number>`. Slots need not be contiguous. Overlay hints use effective blending per color slot. Writeback hints also consider paths through UAVs. Both describe sampled binding combinations, not proven reads or visible contributions. Use similar submissions, programs, and bindings to choose comparisons, never to merge nodes or trim the user's requested scope.
 
-## 选择要取的材料
+## Choose what to collect
 
-- 差分：默认 `--diff preview` 在缩放和 WebP 编码前比较原尺寸内存预览。讲流程时，深度看灰度，模板看分区。高光截断、负值和很小的深度差异可能看不出来。只有需要精确判断时，给相关事件用 `--diff native`；`report --study` 沿用对应底稿的模式。
+- **Diffs:** Default `--diff preview` compares full-size in-memory previews before resizing and WebP encoding. Show grayscale for depth and partitions for stencil when explaining flow. Clipped highlights, negative values, and small depth changes may be invisible. Use `--diff native` for relevant events only when precision matters. `report --study` inherits each study's mode.
+- **[Algorithms and initial setup](shader.md#reconstruct-key-programs):** For DXBC/DXIL, supply `--ruri "<local Ruri DLL or EXE>"`. The default exports active stages of selected events. Limit known subsets with `--targets 48:vs 48:ps`. Require a readable version for a branch with `--key-shaders 48:ps`, or reconstruct all specified programs with `--readable full`. Pass `--metadata` only with matching symbols.
+- **Diffs only:** A set `RURI_SHADER_DECOMPILER` still triggers decompilation in `study`. Omit the variable and shader arguments only for this subprocess. Preserve user settings. `--readable off` disables readable versions, not decompilation.
+- **Parameters:** With original decompiled code, collect values by [static reference](shader.md#map-symbols). Check `constantSamples` and `constant_gaps` per event. For shape alone or when constants are irrelevant, add `--no-constants`. Missing values do not establish equality.
+- **Views:** `--flip-y` affects display only, not original sample coordinates. Mesh export is off by default. Add `--mesh` only for an explicit request for projected geometry.
+- **Budget:** `--max-queries` defaults to 256 uncached items. Local diffs and pixels take priority, followed by reflection and constants. Use `query_budget` and actual gaps to choose follow-ups.
 
-- [算法与首次配置](shader.md#重构关键程序)：DXBC/DXIL 可传 `--ruri "<本机 Ruri DLL 或 EXE>"`。默认导出所选事件的有效阶段；已确定只需部分阶段可用 `--targets 48:vs 48:ps`。要求其中某支有阅读版用 `--key-shaders 48:ps`；全部指定程序完整重构用 `--readable full`。有配对符号再传 `--metadata`。
-- 仅取差分时，`study` 仍会因 `RURI_SHADER_DECOMPILER` 有值而启动反编译。只在本次子进程中省略该变量和 Shader 相关参数，保留用户配置。`--readable off` 只关闭阅读版，不关闭反编译。
-- 参数：有原稿时按[静态引用](shader.md#符号对照)取值，按事件看 `constantSamples` 和 `constant_gaps`。只要形状或不需常量时可加 `--no-constants`。实值缺失不能视为相同。
-- 视图：`--flip-y` 只影响输出显示，不改原始取点。默认不导出网格，用户明确需要几何投影时才加 `--mesh`。
-- 预算：`--max-queries` 默认 256 个未缓存项。局部差分和像素优先，余量用于反射和常量。按 `query_budget` 和实际缺项决定补查。
+## Read the study by question
 
-## 按问题阅读底稿
+`--progress` announces available material on stderr; stdout remains the final JSON. During long runs, inspect bindings first. Start interpreting key programs as soon as they are ready while replay prepares diffs and images. The final `study.json` is the completion receipt. After a replay restart, discard pre-interruption material.
 
-`--progress` 在标准错误流提示已可读取的材料，标准输出仍是最终 JSON。长任务启动后先看绑定，关键程序就绪便开始解读，让回放继续准备差分和图片。以最终的 `study.json` 为完成回执；回放重启时不用中断前的材料。
-
-| 想知道什么 | 看同名前缀下的哪些材料 |
+| Question | Files sharing the study prefix |
 |---|---|
-| 绑定和管线状态 | `.bindings.txt` 和完整 JSON。截断不等于未绑定。 |
-| 哪些通道变了 | `.deltas.txt` 按附件计数。标「预览」的是显示差分；模板箭头仅在所有变化像素的前后编号一致时出现。框左上含、右下不含。命中点不一定查过历史。 |
-| 变化在哪 | `.regions.png` 每笔只展示一种蒙版，优先 RGB、再看 Alpha、模板和深度。`.sheet.png` 供认图，区分差分裁片与累计图。没有蒙版不等于没执行。 |
-| 为什么变了 | `.pixels.txt` 提供候选与抽查点。精确值查 JSON 的 `pixels`，核对片元测试、覆盖和版本。 |
-| 算法与绘制差异 | `.media/reading` 中的工作单、`.hlsl.txt` 索引和 `.writing.txt` 的实测对照。切片、同式和处理句只是候选。 |
-| 要做报告 | 将 `.draft.json` 另存为 `notes.json`，保留真实 EID；可利用[自动填事实](report.md#从底稿自动填事实)。 |
+| What was bound and configured? | `.bindings.txt` and full JSON. Truncation does not mean unbound. |
+| Which channels changed? | `.deltas.txt` counts by attachment. Preview labels indicate display diffs. Stencil arrows appear only for a common before/after pair across all changed pixels. Boxes include top-left and exclude bottom-right. A hit does not guarantee a history query. |
+| Where did it change? | `.regions.png` shows one mask per call, preferring RGB, then alpha, stencil, and depth. Use `.sheet.png` for recognition; distinguish diff crops from accumulated images. A missing mask does not rule out execution. |
+| Why did it change? | `.pixels.txt` gives candidates and sample points. See `pixels` in JSON for exact values and check fragment tests, coverage, and versions. |
+| How do the algorithm and draws differ? | Worksheets in `.media/reading`, the `.hlsl.txt` index, and measured comparisons in `.writing.txt`. Slices, matching formulas, and descriptions of operations are candidates only. |
+| How do I make a report? | Save `.draft.json` separately as `notes.json`, retaining real EIDs. [Fill in facts automatically](report.md#fill-in-facts-from-a-study). |
 
-`phase_ms.writing` 是准备写作材料的阶段时间，`reading_wait` 是媒体准备后等待工作单的时间，都不是模型写作时间。[导出统计](report.md#生成详情)另看回执。
+`phase_ms.writing` measures preparation of writing material. `reading_wait` measures time waiting for worksheets after media preparation. Neither measures model writing time. See the receipt for [export statistics](report.md#generate-details).
 
-## 什么时候查像素历史
+## When to query pixel history
 
-只问“哪里变了”用 `--changes-only` 看差分和变化图。只需解释部分事件时，优先用 `--probe-eids 48 79` 或区间，限于本次 `--eids`。选中事件仍可利用前面未选作取点目标的模板变化、生产端坐标；要比较的生产者和消费者放在同一批。两种方式都保留全部事件和附件，差分不可用时仍会按预算补抽查。取点不代表整张图。
+For “Where did it change?” use `--changes-only` for diffs and change maps. To explain selected events, prefer `--probe-eids 48 79` or ranges within `--eids`. Selected events can still use prior stencil changes and producer coordinates from events not selected for probing. Keep producers and consumers being compared in one batch. Both modes retain all events and attachments and can still sample within budget if diffs are unavailable. Samples do not represent the entire image.
 
-不传取点选项时，对全批按状态选点。普通覆盖不逐笔查颜色历史；有深度测试且已写新深度时通常只查深度 / 模板附件（DSV）。`pixels` 可以为空。只查已知坐标用 `--points`，与上面两个选项互斥。
+Without probe options, point selection follows state across the batch. Ordinary coverage does not trigger color history on every draw. A depth test with a new depth write usually needs only the depth/stencil attachment (DSV). `pixels` may be empty. For known coordinates only, use `--points`, mutually exclusive with the options above.
 
-问“为什么这里变了、旁边没变”，先在 `.pixels.txt` 找命中和对照，再核对原始片元：
+For “Why did this pixel change but not its neighbor?” find hits and comparisons in `.pixels.txt`, then verify raw fragments:
 
-- 混合或逻辑运算按实际颜色附件取点，尽量找邻近未变点。只读深度比较、可能拒绝片元的模板测试、单独改模板时，分别查同尺寸主色和 DSV。遇到可能拒绝片元的模板测试，脚本在同一 DSV 上回看此前的模板变化，排除已观测到再次变化的位置，逐附件比较 RGB 与 Alpha 的变化并集。每次最多选两笔来源，每笔最多取两个位置，优先交集和对照；复用本轮落在相应区域内的取点。若问题指定了其他来源或位置，仍需补查。**同一坐标的不同附件各有历史**；测试通过也可能没有色差。
-- 后续选中的调用把主色或深度作为纹理绑定时，保留生产端变化点作来源线索。不要把这个点当作消费端的采样坐标。需要证明来源时在消费节点写 `focusSources`；指定关系用 `links[].proof` 和实际回执。
-- 已知要复测的原始坐标时，用 `study … --points plan.json` 代替自动选点。文件包含同一 `capture` 和 `"traces":{"edge.json":{"eid":48,"rid":"ResourceId::40","points":[[12,16],[13,16]]}}`。每个附件单列一项，坐标从原纹理左上角起算，不随预览翻转。底稿已有但缺少关键点时，用 [trace 补查](region.md)，成稿时追加不同名的 `--trace`，不必重跑底稿。
+- For blending or logic operations, sample the actual color attachment and seek nearby unchanged points. For read-only depth comparisons, potentially rejecting stencil tests, or stencil-only changes, query the same-size main color and DSV separately. For potentially rejecting stencil tests, the script looks back at prior stencil changes on the same DSV, excludes positions observed changing again, and compares the union of RGB and alpha changes per attachment. It selects up to two sources per call and two positions per source, prioritizing intersections and comparisons and reusing points already inside the relevant regions this run. Check other requested sources or positions separately. **Attachments at one coordinate have separate histories.** Passing a test need not change color.
+- If a later selected call binds main color or depth as a texture, keep changed producer points as leads, not consumer sampling coordinates. Use `focusSources` on the consumer for provenance. Use `links[].proof` with actual receipts for specified relationships.
+- For known original coordinates, replace automatic selection with `study … --points plan.json`. Include the same `capture` and `"traces":{"edge.json":{"eid":48,"rid":"ResourceId::40","points":[[12,16],[13,16]]}}`. Give each attachment its own entry. Coordinates start at the original texture's top-left regardless of preview flips. If an existing study lacks key points, [supplement it with trace](region.md) and pass a distinctly named `--trace` at rendering time instead of rerunning the study.
 
-## 只补新增事件
+## Add only new events
 
-同轮沿用输出目录、缓存和方向，拿旧底稿当索引，`--eids` 只写新增部分。合并发生在成稿时，不修改旧底稿。
-
-```powershell
-python -B -X utf8 "<工具>" study "<场景.rdc>" --index "<输出>/study.json" --eids 55-57 --changes-only -o "<输出>/more.json"
-python -B -X utf8 "<工具>" report "<场景.rdc>" "<输出>/notes.json" --study "<输出>/study.json" --study "<输出>/more.json" --media none -o "<输出>/result.html"
-```
-
-各批 EID 不重叠，捕获、动作索引、显示方向和回放代次一致。多份底稿各用原工作单，不另传 `--reading-dir`。同名自动取点的后续回执加 ` · E结束事件号`，自定义取点名不要重复。补同一事件的坐标用 `--trace`，不重复取整笔。
-
-同捕获、同阶段、同 SID 的程序可只选代表事件反编译、[批量核对](shader.md#重构关键程序)。成稿按实际绑定共享源码，常量、资源、差分仍逐事件核对。若要在补查阶段也取参数，给对应新事件指定阶段，复用同轮反编译缓存。
-
-允许复用旧配方时，按本轮差分和像素记录核对讲解中的数字、坐标和结论。同一份抓帧在不同回放中，浮点附件的原始位可能有差异。要验证压缩是否无损，用同一批原始数据对比解码后的像素。
-
-## 成稿只填要讲的内容
-
-要保留所有绘制但只讲关键机制时，优先在局部配方顶层设 `"includeStudy":true`，[自动填普通节点](report.md#从底稿自动填事实)。手写关键变化与原因，按需用[导览](report.md#效果讲解配方)、`materials`、`code` 和 `focusSources`。仅交付子集时省略该开关，逐项列出要展示的 EID。
-
-成稿核对 `study_scope`：`missing_nodes` 对照底稿所选 EID，`missing_rt_slots` 对照每笔颜色槽与资源，`missing_output_views` 列出缺少视图的输出资源。若非明确的子集报告，先补漏项；确实取不到的说明影响。空列表只说明已选范围对应，不替代对整个索引的选区检查。
+Keep the output directory, cache, and orientation. Use the existing study as the index and specify only new `--eids`. Merge at report time without modifying earlier studies.
 
 ```powershell
-python -B -X utf8 "<工具>" report "<场景.rdc>" "<输出>/notes.json" --study "<输出>/study.json" --media none -o "<输出>/result.html"
+python -B -X utf8 "<tool>" study "<capture>" --index "<out>/study.json" --eids 55-57 --changes-only -o "<out>/more.json"
+python -B -X utf8 "<tool>" report "<capture>" "<out>/notes.json" --study "<out>/study.json" --study "<out>/more.json" --media none -o "<out>/result.html"
 ```
 
-`--study` 自带索引、所选绑定、着色器、像素回执并隐含 `--auto-io`。补齐已成功差分的主附件及深度/模板的前后对比，保留其他 MRT；同一 RID 自定义的视图优先。输出同名 `.recipe.json` 留存完整配方与引文。只看本次选择，不隐式拼入旁边的旧 JSON。不要重复传 `--index`、`--shaders`。可追加匹配的 `--details`、不同名的 `--trace` 和 `--selection`。
+Batches must have disjoint EIDs and match in capture, action index, display orientation, and replay generation. Each study uses its original worksheets; omit `--reading-dir` for multiple studies. Later automatically named probe receipts with colliding names get a ` · E<end-event>` suffix. Keep custom names unique. Use `--trace` for new coordinates at an existing event rather than collecting the whole event again.
 
-- 要证明某次依赖，在**消费者**加 `"focusSources":[{"rid":"ResourceId::40","use":"stencil"}]`，使用实际 RID。可选 `depth`、`stencil`、`blend`、`resource`。从所选测试、混合前值、关键资源转交处检查有意义的来源，别只按顺序排图。脚本核对样本、测试状态或使用时间线后才连线。需锁定来源坐标时用 [links 与 proof](report.md#生成详情)，`trace` 用 `pixels` 内的实际键名或外加的回执文件名。
-- 若结论依赖图外写入，即使中间事件不放进报告，也要用实际回执或 `focusSources` 核对。分清谁改变了资源的版本、谁写了关心的通道。例如前一笔写 R，中间一笔只改 G，后续读到的 R 可能仍来自前一笔。
-- 核对生成回执和本轮证据：确认 HTML 已写出，检查 `quality.gaps`、`open_sources`、`slider_only`、查询预算及关键 Shader 缺项。结合实图、通道差分和读写关系补齐影响结论的证据。指定的关系不能用候选或抽样不足代替。端到端计时包括解读、必要补证和回执核对，不把缓存重排当作新分析。
+For the same capture, stage, and SID, decompile a representative event and [verify in batches](shader.md#reconstruct-key-programs). The report shares code by actual bindings, but constants, resources, and diffs still require per-event checks. To collect parameters during follow-up, specify stages for the new events and reuse this run's decompilation cache.
 
-## 按需浏览器验收
+When old recipe reuse is allowed, verify numbers, coordinates, and explanations against current diffs and pixel records. Raw bits of floating-point attachments may differ across replays of a capture. To test lossless compression, compare decoded pixels against the same batch of original data.
 
-普通抓帧分析到回执核对为止。仅在用户要求检查页面、改动报告模板或查看器、出现显示或交互异常时，才选下面与问题相关的项目检查，不必整套执行。
+## Write only the explanations you need
 
-先看首屏，不输入 EID 就应能读懂一个效果。来回点上方的步骤，检查图、标记和解释都随之切换，点「看全图」确认局部位置。只做标记的绘制不能说成改色。通过「切换效果」找到成片和另一个主题。
+To keep all draws while explaining only key mechanisms, prefer top-level `"includeStudy":true` in a region recipe to [fill ordinary nodes automatically](report.md#fill-in-facts-from-a-study). Write key changes and reasons yourself. Use a [guide](report.md#effect-walkthrough-recipe), `materials`, `code`, and `focusSources` as needed. To deliver a subset, omit this switch and list the desired EIDs.
 
-在独立的 Flow 里缩放后选一张输入纹理，详情应占整个内容区，显示同一事件和资源。确认整张图可见，能顺着页面滚到用途和代码；点「返回 Flow」核对缩放和位置。再试一个高度较小的窗口，避免固定画布挡住详情。
-
-用浏览器打开本次生成的 HTML，先核对末节点的累计画面和朝向。选择一个有差分的关键绘制，默认的「变化高亮」应以橙色显示变化像素。切换「本次原色」与「累计结果」，对照回执核实主附件的变化位置、像素数和比较基准。点「HLSL」，切换阶段和计算段，核对高亮、复制和保存对应重构版。没有重构的阶段不显示原稿或命名版，所有阶段都没有重构时不显示 HLSL 按钮。
-
-有复用程序时，打开「绘制对比」，选一对参考与当前 EID，核对两边的实际资源或常量位、变化区域和各自的基准 EID。带箭头的常量应跳到**当前绘制**相应的重构段，无法唯一定位时只显示数值。没有双侧取值时不能写成参数没变。
-
-若本地另有 `scripts/check-report.cjs`、Node.js 和 Chrome 或 Edge，可用下面的命令批量截图。把 79 换成主附件 RGB 有变化、第一段代码有逐步引文的关键绘制。
+Check `study_scope` in the final receipt. `missing_nodes` compares against selected EIDs, `missing_rt_slots` checks color slots and resources per call, and `missing_output_views` lists outputs lacking views. Unless delivering an explicit subset, fill omissions first and explain any unavailable evidence that affects the result. Empty lists confirm agreement with the selection, not that the selection covers the intended scope of the full index.
 
 ```powershell
-if ($LASTEXITCODE -eq 0) { node "<本 Skill>/scripts/check-report.cjs" "<输出>/result.html" 79 }
+python -B -X utf8 "<tool>" report "<capture>" "<out>/notes.json" --study "<out>/study.json" --media none -o "<out>/result.html"
 ```
 
-查看新建的 `result.html.check/` 里的截图，结合回执核对结论。只在所选绘制有网格时检查几何投影。目录已存在时不覆盖。
+`--study` supplies the index, selected bindings, shaders, and pixel receipts and implies `--auto-io`. It adds before/after comparisons for successfully diffed main and depth/stencil attachments, retaining other MRTs. Custom views for the same RID take precedence. The companion `.recipe.json` preserves the full recipe and citations. Only selected material is used; nearby old JSON is not silently included. Do not repeat `--index` or `--shaders`. You can add matching `--details`, distinctly named `--trace`, and `--selection`.
+
+- To establish a dependency, add `"focusSources":[{"rid":"ResourceId::40","use":"stencil"}]` on the **consumer**, using the real RID. Choices: `depth`, `stencil`, `blend`, `resource`. Check meaningful sources at selected tests, prior blend values, and key resource handoffs rather than merely ordering images. The script connects nodes only after checking samples, test state, or usage timelines. For exact source coordinates, use [links and proof](report.md#generate-details). Set `trace` to the actual key in `pixels` or the added receipt filename.
+- Verify off-graph writes with actual receipts or `focusSources` even if intermediate events stay out of the report. Distinguish a resource version change from the write to a particular channel. If one call writes R and the next changes only G, a later R read may still come from the first call.
+- Verify the receipt and current evidence. Confirm HTML was written. Inspect `quality.gaps`, `open_sources`, `slider_only`, query budget, and missing key shaders. Use actual images, channel diffs, and access relationships to close gaps affecting the answer. Candidates and inadequate samples cannot establish a requested relationship. End-to-end timing includes interpretation, necessary follow-ups, and receipt checks. Reformatting cached results is not a new analysis.
+
+## Browser checks when needed
+
+Ordinary capture analysis ends with receipt checks. Only when the user requests page verification, a report template or viewer changes, or display or interaction problems appear, select the relevant checks below. There is no need to run all of them.
+
+Check that the opening screen explains an effect without typing an EID. Move back and forth through the steps at the top. Images, marks, and explanations should update together. Open the full image to verify the location. Do not describe a draw that only marks pixels as a color change. Use the effect switcher to find the final image and another topic.
+
+In standalone Flow, zoom and select an input texture. Details should fill the content area for the same event and resource. Verify the entire image is visible, scroll to usage and code, and return to Flow to check zoom and position. Try a shorter window to ensure a fixed canvas does not obstruct details.
+
+Open the newly generated HTML in a browser. Check the final node's accumulated image and orientation. Choose a key draw with a diff. The default change highlight should show changed pixels in orange. Switch between original colors for this call and the accumulated result. Match changed positions, pixel count, and comparison baseline for the main attachment to the receipt. Open HLSL, switch stages and calculation sections, and check highlighting, copying, and saving against the reconstruction. Stages without reconstructions must not show original or renamed code. If no stage has a reconstruction, the HLSL button should be absent.
+
+For shared programs, open draw comparison and select reference and current EIDs. Check actual resources or constant bits, changed regions, and respective baseline EIDs on both sides. Constants with arrows should jump to the corresponding reconstructed section of the **current draw**. Ambiguous locations should show values only. Without values on both sides, do not report an unchanged parameter.
+
+If `scripts/check-report.cjs`, Node.js, and Chrome or Edge are available locally, take batch screenshots with this command. Replace 79 with a key draw whose main attachment has RGB changes and whose first code section includes step-by-step citations.
+
+```powershell
+if ($LASTEXITCODE -eq 0) { node "<skill>/scripts/check-report.cjs" "<out>/result.html" 79 }
+```
+
+Inspect screenshots in the new `result.html.check/` directory against the receipt. Check projected geometry only when the selected draw has a mesh. An existing directory is not overwritten.

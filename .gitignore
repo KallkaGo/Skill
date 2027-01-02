@@ -3,6 +3,7 @@
 *
 !/.gitignore
 !/README.md
+!/README.zh-CN.md
 !/adr/
 !/rdc-render-explain/
 !/shader-reconstruction/

@@ -23,7 +23,7 @@ from pathlib import Path
 
 from changes import (UnsupportedComparison, change_masks, mask_record, prefetch_planes,
                      preview_channels, preview_record, preview_surface, tag_depth)
-from collect import auto_trace_name, supplement
+from collect import auto_trace_names, supplement
 from constant_reads import collect_constants, merge_constants
 from contributions import check_boundaries, follow
 from diagnostics import diagnose, needs_state
@@ -32,6 +32,7 @@ from effect_focus import prepare_focus
 from evidence import proof_point
 from fusion import (FusionError, RestartAnalysis, SessionFailure, actions, check_view, connect, identity,
                     inspect_bindings, read_many, samples, scan, selected_actions, supports, trace, unwrap)
+from language import current, report_language, tr
 from mesh import export_projection
 from overview import (FULL_FRAME, WORK, bind_views, empty_work, first_look_node, frame_events, mrt_unwritten_reason, overview,
                       rid_may_be_written, selected_rows)
@@ -116,6 +117,8 @@ def report_parts(spec, *, combined=False):
         return "\n".join((assets / name).read_text(encoding="utf-8") for name in names)
 
     template = inline("viewer.html")
+    if current.get() == "zh":
+        template = template.replace('<html lang="en">', '<html lang="zh-CN">', 1)
     # Keep scripts inert when viewer.html is opened without a capture.
     header, content = template.split('<template id="report-body">\n')
     body, footer = content.rsplit("</template>\n", 1)
@@ -128,6 +131,7 @@ def report_parts(spec, *, combined=False):
                      "draw_compare.js", "shader.js", "flow.js", "reader.js")
     template = template.replace("__RDC_SCRIPTS__", scripts)
     spec = reader_spec(spec)
+    spec["lang"] = current.get()
     emit_spec, pool = (spec, None) if combined else _dedup_spec(spec)
     prefix, suffix = template.split("__RDC_DATA__")
     encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
@@ -818,7 +822,7 @@ def preflight(spec, programs, details, traces, constant_samples, selection, *, a
                 if proof is not None:
                     # An automatic observation can be produced later in this same report.
                     name = proof.get("trace") if isinstance(proof, dict) else None
-                    if auto and any(name == auto_trace_name(end, link["rid"]) for end in anchors if end >= eid):
+                    if auto and any(name in auto_trace_names(end, link["rid"]) for end in anchors if end >= eid):
                         continue
                     proof_point(eid, link["rid"], proof, traces)
             row = local.get(eid)
@@ -1397,7 +1401,8 @@ async def _build(query, spec, output, selection, index, programs, details, trace
             if view.get("isolate"):
                 pair = (view["previous"], view["key"])
                 if changes[pair] is None:
-                    view["comparisonNote"] = "此格式或子资源无法逐通道隔离，仅提供前后对比。"
+                    view["comparisonNote"] = tr("This format or subresource only supports before-and-after views, not channel isolation.",
+                                                "此格式或子资源无法逐通道隔离，仅提供前后对比。")
                 else:
                     view["change"] = changes[pair]
         excerpts = [await excerpt(query, eid, c, programs) for c in node.get("code", [])]
@@ -1438,15 +1443,15 @@ async def first_look(query, rows, stamp, directory, cache, flip_y):
             view = node["views"][0]
             eid, rid = node["eid"], view["rid"]
             info = infos[rid]
-            label = view["label"].removesuffix(" · 累计结果")
+            label = view["label"].removesuffix(tr(" · Cumulative result", " · 累计结果"))
             try:
                 if isinstance(info, str):
-                    reason = f"未取得{label}的纹理信息，可查看本次绑定。"
+                    reason = tr(f"Texture info unavailable for {label}. See the bindings for this call.", f"未取得{label}的纹理信息，可查看本次绑定。")
                     raise FusionError(info)
                 if any(info.get(k, 1) != 1 for k in ("depth", "arraysize", "ms_samples")):
-                    reason = f"{label}需要指定图层或采样位置，速览只显示绑定。"
+                    reason = tr(f"{label} needs a layer or sample selection. Only bindings are shown here.", f"{label}需要指定图层或采样位置，速览只显示绑定。")
                     raise FusionError(reason)
-                reason = f"{label}未能导出图像，可查看本次绑定。"
+                reason = tr(f"Could not export {label}. See the bindings for this call.", f"{label}未能导出图像，可查看本次绑定。")
                 if rid == (node["ops"][0].get("bound") or {}).get("depth"):
                     info = dict(info)
                     tag_depth(info)
@@ -1461,8 +1466,9 @@ async def first_look(query, rows, stamp, directory, cache, flip_y):
                 node["note"] = reason
                 errors[eid] = dict(rid=rid, error=str(exc)[:200])
     return dict(mode="region", firstLook=True, capture=stamp, nodes=nodes, images=images, preview_errors=errors,
-                title=f"{stamp['name']} · 关键绘制速览",
-                summary="主图显示每次调用后的累计结果，包含此前绘制的内容。选择「查看绑定」可展开输入和输出槽位。")
+                title=tr(f"{stamp['name']} · Selected draws", f"{stamp['name']} · 关键绘制速览"),
+                summary=tr("Each image includes earlier draws. Select “View bindings” to inspect input and output slots.",
+                           "主图显示每次调用后的累计结果，包含此前绘制的内容。选择「查看绑定」可展开输入和输出槽位。"))
 
 
 async def inspect(args, path, stamp, *, preview_dir=None):
@@ -1578,7 +1584,7 @@ def combine_studies(studies, generation):
                 if len(epochs) > 1:
                     raise ValueError("Pixel histories from different replay epochs cannot be combined")
             # The same RT can have different end events. Keep both timelines and proof names.
-            if name in joined["pixels"] and name == f"像素 {trace['selection']['rid']}":
+            if name in joined["pixels"] and name in (f"Pixel {trace['selection']['rid']}", f"像素 {trace['selection']['rid']}"):
                 name = f"{name} · E{trace['selection']['eid']}"
             if name in joined["pixels"]:
                 raise ValueError(f"Duplicate pixel trace name: {name}")
@@ -1674,6 +1680,11 @@ async def prepare_study(args, path, out, stamp, phase):
 
 
 async def run(args):
+    with report_language(getattr(args, "lang", current.get())):
+        await _run(args)
+
+
+async def _run(args):
     started = time.perf_counter()
     path, out = args.capture.resolve(strict=True), args.output.absolute()
     report = args.command in ("mark", "report")
@@ -1716,13 +1727,13 @@ async def run(args):
                 raise
             state = args.cache.recovery
             if identity(path) != stamp:
-                raise SessionFailure("RDC 已修改，停止恢复", "CAPTURE_CHANGED") from exc
+                raise SessionFailure("Capture modified; stopping recovery", "CAPTURE_CHANGED") from exc
             args.cache.restart()
             if state.exported:
-                raise SessionFailure("回放已更换；本次已发送导出，不重复导出。请用新输出名重新取证。",
+                raise SessionFailure("Replay changed after export started. To avoid a duplicate export, retry with a new output name.",
                                      "CAPTURE_CHANGED") from exc
             if any(getattr(args, key, None) for key in ("study", "details", "trace", "shaders")):
-                raise SessionFailure("回放已更换，请重新取得指定的研究、绘制、像素或 Shader 回执。",
+                raise SessionFailure("Replay changed. Collect fresh study, draw, pixel or shader evidence before retrying.",
                                      "CAPTURE_CHANGED") from exc
             # These sidecars were published early for the reader. Preserve them
             # apart from the result; never move pre-existing or redirected files.
@@ -1754,7 +1765,7 @@ async def generate(args, path, out, stamp, report, quick, started):
             if suffix and (name != "shaders" or args.targets):
                 args.cache.recovery.produced.append(out.with_suffix(suffix))
                 if getattr(args, "progress", False):
-                    print(f"已就绪：{out.with_suffix(suffix)}", file=sys.stderr, flush=True)
+                    print(f"Ready: {out.with_suffix(suffix)}", file=sys.stderr, flush=True)
             if name == "bindings":
                 args.cache.recovery.produced.append(out.with_suffix(".draft.json"))
             if name == "differences" and out.with_suffix(".regions.png").is_file():
@@ -1845,9 +1856,12 @@ async def generate(args, path, out, stamp, report, quick, started):
         if args.read_constants and (source_options is None or not programs):
             raise ValueError("--read-constants needs --study with shaders, or --auto-io / --auto-sources with shader receipts")
     if args.command == "mark":
-        spec = dict(capture=stamp, mode="mark", title=args.title, summary="",
-                    nodes=[dict(eid=positive(args.eid), title="观察位置", note="在图上标出位置，复制定位或导出标记。",
-                                views=[dict(rid=args.rid, label="观察纹理", flipY=args.flip_y)])])
+        spec = dict(capture=stamp, mode="mark", summary="",
+                    title=args.title if args.title is not None else tr("Select a region to trace", "圈选画面，追踪效果"),
+                    nodes=[dict(eid=positive(args.eid), title=tr("Select a location", "观察位置"),
+                                note=tr("Mark a point or area, then copy the location or export the selection.",
+                                        "在图上标出位置，复制定位或导出标记。"),
+                                views=[dict(rid=args.rid, label=tr("Target texture", "观察纹理"), flipY=args.flip_y)])])
     if report:
         auto_facts = bool(prepared) and spec["mode"] == "region"
         series = {} if auto_facts else None
@@ -2022,7 +2036,7 @@ async def generate(args, path, out, stamp, report, quick, started):
                           usage_errors=len(data["discovery"]["usage_errors"]))
     if args.command == "inspect" and getattr(args, "diagnose", False):
         status["diagnosis"] = next((r["diagnosis"] for r in data["actions"] if "diagnosis" in r),
-                                   dict(status="incomplete", reason="未取得指定绘制"))
+                                   dict(status="incomplete", reason=tr("Requested draw unavailable", "未取得指定绘制")))
     if args.command == "inspect" and args.upstream:
         walk_info = data["discovery"]["walk"]
         status.update(query_budget=walk_info["query_budget"], stops=len(walk_info["stops"]))
@@ -2048,6 +2062,8 @@ def cli():
     shared.add_argument("capture", type=Path)
     shared.add_argument("-o", "--output", type=Path, required=True)
     shared.add_argument("--window-id")
+    shared.add_argument("--lang", choices=("en", "zh"), default="en",
+                        help="Language of generated report text and controls (default: en)")
     options = shared.add_mutually_exclusive_group()
     options.add_argument("--cache-dir", type=Path,
                          help="Reuse this directory for replay and shader readings across commands "
@@ -2101,7 +2117,7 @@ def cli():
     mark.add_argument("--eid", type=int, required=True)
     mark.add_argument("--rid", required=True)
     mark.add_argument("--flip-y", action="store_true")
-    mark.add_argument("--title", default="圈选画面，追踪效果")
+    mark.add_argument("--title", help="Custom title for the selection page")
     probe = modes.add_parser("trace", parents=[shared], help="Query selected pixels and resource usage → JSON")
     probe.add_argument("selection", type=Path)
     probe.add_argument("--point", nargs=2, type=int, action="append", default=[], metavar=("X", "Y"),
@@ -2152,7 +2168,7 @@ def cli():
         while isinstance(error, BaseExceptionGroup) and len(error.exceptions) == 1:
             error = error.exceptions[0]
         attempt = args.cache.recovery.attempt if hasattr(args, "cache") else None
-        detail = f"（已在 {attempt['tool']} 尝试恢复一次）" if attempt else ""
+        detail = f" (recovery already attempted at {attempt['tool']})" if attempt else ""
         parser.exit(1, f"{type(error).__name__}: {error}{detail}\n")
 
 

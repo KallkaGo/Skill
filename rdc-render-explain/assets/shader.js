@@ -25,7 +25,7 @@ function shaderInputs(op,program){
     for(const t of input.slots||[])if(t.symbol&&match(t))
       textures.push({...t,rid,binding:t.binding.slice(t.stage.length+1)});
   }
-  return [["本次常量值",regs.filter(r=>r.value!=null)],["纹理绑定",textures],["常量缓冲区",regs.filter(r=>r.count)]];
+  return [[tr("Constant values","本次常量值"),regs.filter(r=>r.value!=null)],[tr("Texture bindings","纹理绑定"),textures],[tr("Constant buffers","常量缓冲区"),regs.filter(r=>r.count)]];
 }
 
 function shaderLines(pre,lines){
@@ -65,7 +65,7 @@ function shaderSymbols(op,program,locate){
       const label=el("span","","label"),name=el("b",item.binding);
       if(item.value!=null){
         name.append(el("span"," = "+item.value,"value"));
-        if(item.bits)b.title="0x"+item.bits+" · "+(item.auto?"按引用取值":"手动取样");
+        if(item.bits)b.title="0x"+item.bits+" · "+(item.auto?tr("Read by reference","按引用取值"):tr("Manual sample","手动取样"));
       }
       label.append(name);
       if(item.count)label.append(el("small","float4 × "+item.count));
@@ -74,16 +74,16 @@ function shaderSymbols(op,program,locate){
         if(view&&images[view.key])b.append(textureThumb(view));
         label.append(el("small",[short(item.rid),item.format||item.resourceName].filter(Boolean).join(" · ")));
       }
-      if(item.inference)label.append(el("small","推断 · "+item.inference));
+      if(item.inference)label.append(el("small",tr("Inferred · ","推断 · ")+item.inference));
       b.append(label);
       if(section)b.append(el("span","L"+section.span[0],"jump"));
       panel.append(b);buttons.push(b);
     }
   }
   if(panel.childElementCount>12){
-    const search=el("input",""),empty=el("p","未找到匹配项","sub");
+    const search=el("input",""),empty=el("p",tr("No matches","未找到匹配项"),"sub");
     empty.hidden=true;panel.append(empty);
-    search.type="search";search.placeholder="筛选槽位、资源或用途";search.setAttribute("aria-label",search.placeholder);
+    search.type="search";search.placeholder=tr("Filter slots, resources or uses","筛选槽位、资源或用途");search.setAttribute("aria-label",search.placeholder);
     search.oninput=()=>{
       const q=search.value.trim().toLowerCase();
       for(const {heading,buttons,title} of groups){
@@ -113,7 +113,7 @@ function openShader(op,stage,section,parameters=false){
     const reading=program.readable,sections=reading?.sections||[],text=reading?.text;
     const lines=text?text.split("\n"):[];
     $("shaderCopy").hidden=$("shaderSave").hidden=pre.hidden=!text;
-    $("shaderCopy").textContent=reading?.scope==="key"?"复制片段":"复制全文";
+    $("shaderCopy").textContent=reading?.scope==="key"?tr("Copy excerpt","复制片段"):tr("Copy all","复制全文");
     msg.hidden=true;
     picker.hidden=sections.length<2;
     picker.replaceChildren(...sections.map(s=>el("option",s.title)));
@@ -130,24 +130,24 @@ function openShader(op,stage,section,parameters=false){
     picker.onchange=()=>locate(sections[picker.selectedIndex]);
     shaderLines(pre,lines);
     const hasInputs=shaderSymbols(op,program,locate);
-    const kind=reading?(reading.scope==="full"?"完整重构":"关键计算"):(hasInputs?"本次参数":"绘制对比");
-    $("shaderInfo").textContent=[short(program.sid),kind,program.profile,text&&lines.length+" 行"].filter(Boolean).join(" · ");
+    const kind=reading?(reading.scope==="full"?tr("Full reconstruction","完整重构"):tr("Key calculations","关键计算")):(hasInputs?tr("Draw parameters","本次参数"):tr("Compare draws","绘制对比"));
+    $("shaderInfo").textContent=[short(program.sid),kind,program.profile,text&&quantity(lines.length,"line"," 行")].filter(Boolean).join(" · ");
     setupDrawCompare(op,program,list,select,!reading&&!hasInputs);
     if(!text)return;
     locate(target||positions.get(program)||sections[reading.focus-1]);
     $("shaderSave").onclick=()=>save(new Blob([text],{type:"text/plain;charset=utf-8"}),
       "E"+op.eid+"-"+program.stage+".readable.hlsl");
     $("shaderCopy").onclick=async()=>{
-      try{await navigator.clipboard.writeText(text);msg.textContent="已复制当前代码"}
+      try{await navigator.clipboard.writeText(text);msg.textContent=tr("Code copied","已复制当前代码")}
       catch{
         const selection=window.getSelection(),r=document.createRange();
         r.selectNodeContents(pre);selection.removeAllRanges();selection.addRange(r);
-        msg.textContent="已选中当前代码，请手动复制。";
+        msg.textContent=tr("Code selected. Copy it manually.","已选中当前代码，请手动复制。");
       }
       msg.hidden=false;
     };
   };
-  $("shaderTitle").textContent=idLabel(op)+(parameters?" · 绘制详情":" · HLSL");
+  $("shaderTitle").textContent=idLabel(op)+(parameters?tr(" · Draw details"," · 绘制详情"):" · HLSL");
   tabs.replaceChildren(...list.map(p=>btn(p.stage.toUpperCase(),()=>select(p))));
   dialog.showModal();
   select(list.find(p=>p.stage===stage)||list[0],section);
@@ -161,12 +161,12 @@ function codeBlocks(n){
   $("showHlsl").onclick=()=>openShader(op);
   $("code").replaceChildren();$("gotoCode").hidden=!n.code.length;
   if(!n.code.length)return;
-  $("code").append(el("h3","本次解读"));
+  $("code").append(el("h3",tr("Shader analysis","本次解读")));
   n.code.forEach((c,i)=>{
     const program=programs.find(p=>p.stage===c.stage&&p.sid===c.sid);
     const details=el("details",""),bar=el("div","","flex tools between");
-    const part=n.code.length>1?"片段 "+(i+1)+" · ":"";
-    const summary=el("summary",part+c.stage.toUpperCase()+" · 计算解读 · "+short(c.sid));
+    const part=n.code.length>1?tr("Excerpt ","片段 ")+(i+1)+" · ":"";
+    const summary=el("summary",part+c.stage.toUpperCase()+tr(" · Calculation · "," · 计算解读 · ")+short(c.sid));
     bar.append(el("span",c.why,"sub"));
     details.append(summary,bar);
     // A shared program already has code. Keep this draw's facts, not a second listing.
@@ -179,9 +179,9 @@ function codeBlocks(n){
       shaderLines(pre,c.lines.map(line=>line.text));
       pre.children[c.focus-1].classList.add("hit");
       details.append(pre);
-      bar.append(btn("定位 L"+c.focus,()=>locate([c.focus,c.focus])));
+      bar.append(btn(tr("Go to L","定位 L")+c.focus,()=>locate([c.focus,c.focus])));
     }else{
-      bar.append(btn("查看 "+c.stage.toUpperCase()+" 重构",()=>openShader(op,c.stage)));
+      bar.append(btn(tr("View ","查看 ")+c.stage.toUpperCase()+tr(" reconstruction"," 重构"),()=>openShader(op,c.stage)));
     }
     for(const [index,step] of (c.steps||[]).entries()){
       const section=citedSection(program,step.ranges);
@@ -189,11 +189,11 @@ function codeBlocks(n){
       const row=el("div","","formula");
       const jump=()=>section?openShader(op,c.stage,section):locate(span);
       const link=span?btn("L"+span[0]+(span[0]===span[1]?"":"–"+span[1]),jump)
-                     :el("span","步骤 "+(index+1));
+                     :el("span",tr("Step ","步骤 ")+(index+1));
       row.append(link,el("div",step.fact));
       details.append(row);
     }
-    for(const [key,text] of [["固定功能",c.fixed],["用途推断",c.inference]]){
+    for(const [key,text] of [[tr("Fixed function","固定功能"),c.fixed],[tr("Inferred use","用途推断"),c.inference]]){
       if(!text)continue;
       const row=el("div","","formula");row.append(el("span",key),el("div",text));details.append(row);
     }
